@@ -511,6 +511,12 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         _pokeFunding(id);
     }
 
+    /// @notice What a market's next batch holds, and whether one is in flight: what a keeper needs to know to flush.
+    function pending(uint8 id) external view returns (uint256 opens, uint256 closes, uint256 fireCount, bool inFlight) {
+        Batch storage c = collecting[id];
+        return (c.opens.length, c.closes.length, c.fireCells.length, flying[id].active);
+    }
+
     // ------------------------------------------------------------------------------------------------------------
     // Claims
     // ------------------------------------------------------------------------------------------------------------

@@ -8,7 +8,10 @@
     "sim:gaps": "tsx sim/gaps.ts",
     "sim:pool": "tsx sim/pool.ts",
     "setup": "tsx scripts/setup.ts",
-    "compile": "hardhat compile"
+    "compile": "hardhat compile",
+    "deploy": "tsx scripts/deploy.ts",
+    "keeper": "tsx scripts/keeper.ts",
+    "demo": "tsx scripts/demo.ts"
   },
   "devDependencies": {
     "@nomicfoundation/hardhat-viem": "3.1.0",

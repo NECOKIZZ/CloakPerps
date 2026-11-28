@@ -16,21 +16,33 @@ contract MockHyperCore is IHyperCore {
     }
 
     mapping(uint32 => Asset) public assets;
+    /// @notice Who may set prices and funding: on testnet, the keeper copying Hyperliquid's real ones ("paper
+    ///         Hyperliquid").
+    address public feeder;
+
+    constructor() { feeder = msg.sender; }
+
+    modifier onlyFeeder() {
+        require(msg.sender == feeder, "not the feeder");
+        _;
+    }
+
+    function setFeeder(address f) external onlyFeeder { feeder = f; }
     uint16 public slipBps;
     /// @notice Fill orders later, when `deliver` is called, instead of at once.
     bool public deferred;
     struct Pending { address to; uint64 cloid; uint64 lots; uint64 px; }
     Pending[] internal pending;
 
-    function setAsset(uint32 asset, uint64 mark, uint64 K) external {
+    function setAsset(uint32 asset, uint64 mark, uint64 K) external onlyFeeder {
         assets[asset].mark = mark;
         assets[asset].K = K;
     }
 
-    function setMark(uint32 asset, uint64 mark) external { assets[asset].mark = mark; }
-    function setFunding(uint32 asset, int128 cumulative) external { assets[asset].funding = cumulative; }
-    function setSlip(uint16 bps) external { slipBps = bps; }
-    function setDeferred(bool on) external { deferred = on; }
+    function setMark(uint32 asset, uint64 mark) external onlyFeeder { assets[asset].mark = mark; }
+    function setFunding(uint32 asset, int128 cumulative) external onlyFeeder { assets[asset].funding = cumulative; }
+    function setSlip(uint16 bps) external onlyFeeder { slipBps = bps; }
+    function setDeferred(bool on) external onlyFeeder { deferred = on; }
 
     function markPx(uint32 asset) external view returns (uint64) { return assets[asset].mark; }
     function cumulativeFunding(uint32 asset) external view returns (int128) { return assets[asset].funding; }

@@ -51,6 +51,21 @@ npm run setup
 npm test
 ```
 
+To put it on Elysium testnet, with a wallet holding a little testnet HYPE
+([faucet](https://elysium.kinetiq.xyz/testnet-faucet)) for the deploy and another for the keeper:
+
+```bash
+DEPLOYER_PK=0x... KEEPER_ADDRESS=0x... npm run deploy
+```
+
+```bash
+KEEPER_PK=0x... npm run keeper
+```
+
+```bash
+TRADER_PK=0x... npm run demo
+```
+
 `npm run setup` builds development proving keys from local randomness: fine for testing, never for mainnet. The
 simulations (`npm run sim:gaps`, `npm run sim:pool`) download Binance's public candle archive into `data/`
 (git-ignored) on their first run.

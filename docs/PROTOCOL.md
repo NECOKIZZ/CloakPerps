@@ -67,6 +67,21 @@ in `src/model/rules.ts` (the simulations).
 
 Every fee goes to the backup fund; every deficit comes out of it. Below zero, no market opens.
 
+## Testnet: paper Hyperliquid
+
+Until ElysiumCoreWriter ships, the pool's Hyperliquid is `MockHyperCore`, and the keeper feeds it Hyperliquid's real
+mark prices and hourly funding from Hyperliquid's public API. Testers trade against real BTC, ETH, SOL and HYPE
+prices with test USDC (anyone may mint it), and nothing touches the real Hyperliquid.
+
+- `npm run deploy` deploys Poseidon (from its fixed bytecode), the verifiers, the mock, test USDC and the pool, lists
+  the four markets of `src/deploy/markets.ts`, and writes `deployments/elysium-testnet.json`.
+- `npm run keeper` runs the keeper (`src/keeper/keeper.ts`): every few seconds it feeds the mock, fires every cell the
+  price has reached, and flushes every market with orders waiting. Firing and flushing are open to anyone; only
+  feeding needs the mock's feeder key.
+- `npm run demo` is a smoke test: deposit, open a small BTC long, close, claim, withdraw.
+
+The pool is 17 kB, under the 24 kB limit, and Poseidon deploys from `poseidon-solidity`'s fixed bytecode.
+
 ## Not in v0
 
 - The fund rule read off the stop book (spec, section 6): v0 caps open size per market and per position instead.
@@ -76,4 +91,3 @@ Every fee goes to the backup fund; every deficit comes out of it. Below zero, no
 - Margin from Gloam's vault: v0 takes USDC deposits directly.
 - Production proving keys: `npm run setup` makes development keys from local randomness. Mainnet needs a public phase
   1 and a multi-party phase 2.
-- Splitting the pool into contracts under 24 kB, and deploying Poseidon from its fixed bytecode.

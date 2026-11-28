@@ -3,3 +3,4 @@ data/
 build/
 artifacts/
 cache/
+deployments/chain-31337.json
