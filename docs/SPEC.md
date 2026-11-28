@@ -1,0 +1,178 @@
+# Cloaked Perps: spec, v0
+
+Private perps on Hyperliquid's order book, from private balances on Elysium. Positions are notes, not ledger rows: no
+account builds up a history, and nothing links one position to another or to a wallet.
+
+> Draft, Nov 28 2026. Nothing here is built, tested or audited. Numbers marked *(sim)* are set by the simulation.
+
+## 1. The model in one paragraph
+
+Traders' margin lives as USDC notes in Gloam's vault on Elysium. A Cloaked Perps contract holds **one account on
+Hyperliquid** and places every trader's order on Hyperliquid's real book. Hyperliquid's own traders take the other side:
+**we never take a side and never bet against anyone.** The account's position on Hyperliquid is the sum of everyone's
+positions. Each trader's share of it is a **position note** only they can open. Every position has a **forced stop**
+and a **safety deposit**, so one trader's loss is paid by that trader's own money, never by anyone else's.
+
+## 2. The two major risks
+
+Everything below exists to handle these two.
+
+**Risk 1: the circuits.** The proofs are the only thing standing between a note and the money. A bug in them lets
+someone claim a position they don't hold, or claim more than it's worth. They must be small, written once, tested
+against a reference model, and audited before mainnet.
+
+**Risk 2: one position eating another's.** The Hyperliquid account is shared. If a position closes worse than its own
+money can pay, the hole is in everyone's account. The forced stop, the safety deposit, the caps and the backup fund
+(sections 5 and 6) exist so that this never reaches another trader.
+
+## 3. Why not just Gloam's circuit
+
+We use Gloam's vault for the money, unchanged: margin comes out of a Gloam USDC note and goes back into one.
+
+We can't use Gloam's circuit for the positions. Gloam's circuit proves one thing: "I own a note of this asset, worth at
+least this much, and I'm spending it." That's a balance. A position isn't a balance: what it's worth depends on the
+market, the side, the entry, the stop, the funding paid since it opened and whether its stop was hit. No Gloam proof can
+check any of that, and Gloam's verifier is fixed on chain. So positions need their own circuit.
+
+What we reuse from Gloam: its hash (Poseidon), its tree and nullifier design, and its key derivation, so a trader's
+one signature still opens everything.
+
+**Costs of using Gloam's vault.** A note leaving Gloam's vault pays 0.5%. So Gloam is touched only when money first
+comes in (open) and finally goes back out (close). Everything in between (top-ups from the deposit, adding size, moving
+the stop) happens inside Cloaked Perps' own tree with no Gloam fee. Gloam's vault holds ~17 USDC today and limits each
+deposit (12 HYPE per deposit, 600 HYPE total, read Nov 20): enough for testnet and low launch caps; at scale, raise
+them with Gloam.
+
+## 4. A position note
+
+A note commits to: `market, side, size, entry, stopLevel (stored relative to funding, section 7), deposit,
+fundingIndexAtOpen, openedAt, owner secret`. It lives in a Merkle tree; spending it reveals its nullifier, never the note.
+
+**What the chain sees at open:** market, side, size (in standard lots), the entry (the batch's fill), and the stop
+bucket. **What it never sees:** who, the deposit, any other position of theirs, or what they do next. It's one
+anonymous, one-off entry. It's never a row that builds up.
+
+**Standard lots.** Sizes come in fixed steps (as Eloscape's Split Play does with stakes), so a size doesn't fingerprint
+a trader. A large position is several lots, each its own note.
+
+## 5. Stops and the safety deposit
+
+**The stop is mandatory, and it's public in aggregate.** The contract keeps a **stop book**: for each market, side and
+price bucket (0.25% steps *(sim)*), the total size whose stop sits there. It shows sizes, never owners. This is the
+price of being on a real book: when the price reaches a bucket, the contract must actually close that size on
+Hyperliquid, so it has to know the size is there. Anyone may crank it.
+
+**The rule we chose for where a stop may sit:** the trader may lose **at most 80% of their deposit** at the stop, and
+the 20%+ left over must cover a sudden gap of **G** past the stop:
+
+```
+loss at stop ≤ min(80%, 100% − leverage × G)      of the deposit
+G = 3% on BTC and ETH, 5% on SOL, 8% on HYPE      (sim)
+```
+
+| Leverage (BTC) | Most a trader can lose at the stop | Left as safety deposit |
+|---|---|---|
+| 2x | 80% | 20% |
+| 5x | 80% | 20% |
+| 10x | 70% | 30% |
+| 20x | 40% | 60% |
+
+The interface shows all of it before the trade: "closed at X, you lose at most Y, Z comes back to you if the stop
+fills cleanly."
+
+**At the stop:** the bucket's size is closed on Hyperliquid in one order. Each note in the bucket can then claim
+`deposit − loss at the bucket's real fill price`. A clean fill means the trader gets the rest of the deposit back. A
+gap means the deposit absorbs it.
+
+**Leverage cap:** 20x on BTC and ETH, 10x on SOL, 5x on HYPE *(sim)*.
+
+## 6. When a gap is bigger than the deposit
+
+0. **Per-position cap at launch** (like Unseen's $50,000 per account on BTC and ETH) *(sim)*, on top of the market caps.
+1. **The backup fund pays it.** It's funded from trading fees from day one.
+2. **Caps keep the fund big enough.** Open size per market is capped so that the worst gap in the simulation's history,
+   on every open position at once, is covered by the fund. The caps grow only as the fund grows.
+3. **Close-only when the fund is low.** If the fund falls below its target, the market takes only closing orders until
+   it's refilled.
+4. **No socialized losses.** We never charge one trader for another's gap. If 1–3 ever fail, the market stops and the
+   gap is an open debt of the fund, made public. That is the line Unseen's design crosses (it charges every position)
+   and we don't.
+
+## 7. Funding: stops that move with it (no expiry)
+
+Hyperliquid charges funding on the account's net position. Inside, each side pays its share through a public running
+total per market and side (funding owed per lot, as Unseen's `PoolFunding` keeps it). A note carries the total at open
+and pays the difference when it closes.
+
+Funding slowly eats a deposit, and nobody can watch a hidden deposit shrink. So the stop moves with funding instead:
+every long in a market pays the same funding per lot, whenever it opened, so a note stores its stop relative to the
+funding total at open:
+
+```
+stored level = stop price − funding total at open        (longs; mirrored for shorts)
+stop fires when  mark ≤ stored level + funding total now
+```
+
+The stop book is keyed by stored level, and the whole book shifts with the public funding total. Paying funding moves
+a stop closer (like a liquidation price creeping on any exchange), earning it moves the stop away. **Positions never
+expire.** A trader whose stop has crept too close tops up: old note + more USDC in, new note with a lower stop out,
+one proof.
+
+## 8. What each proof checks
+
+| Proof | Checks |
+|---|---|
+| **Open** | A Gloam USDC note is spent; a position note is created whose deposit, leverage and stop obey section 5; the stop book and totals move by exactly the note's size |
+| **Close** | The note is in the tree and unspent; its stop level (shifted by funding) hasn't been hit since `openedAt`; payout = deposit + PnL at the close fill − funding − fees; a USDC note for the payout is created |
+| **Claim after stop** | Same, but the payout uses the bucket's real fill price, and it may be zero |
+| **Roll / add** | Close and open in one proof |
+
+Every proof is checked against a plain reference model of the same rules (in TypeScript) on thousands of random cases.
+
+## 9. Reaching Hyperliquid
+
+What Kinetiq has announced (docs read Nov 28; ships in an ArbOS upgrade "about four weeks after mainnet", i.e. around
+early December; no address or ABI published yet):
+
+- **Read precompile:** order books, mark/oracle prices, balances and positions of any Hyperliquid account, from an
+  Elysium contract, ~150–350 ms fresh. Attested by Elysium's sequencer, not proven by HyperCore.
+- **ElysiumCoreWriter:** a Hyperliquid account is bound to our contract and approves an agent key (trade only, no
+  withdrawals). Our contract emits order intents; a keeper signs them as the agent and places them (~100 ms). Results
+  come back by an optional callback, not atomically. **The position and margin live in that Hyperliquid account, never
+  on Elysium.**
+- **No direct money path.** No Elysium → Hyperliquid transfer is documented. The route is Elysium → HyperEVM (~24 h
+  challenge period) → Hyperliquid. Back the other way is about a minute.
+
+So for Cloaked Perps:
+
+**Orders.** One Hyperliquid account for the pool, bound to our contract. Each batch is one net intent; opposite orders
+cross inside at the mid, as Unseen does.
+
+**Our own keeper.** The agent key can trade the pool's account, so "no key can trade" doesn't hold as on HyperEVM. Our
+keeper signs only intents our contract emitted, and the contract checks every fill against its own position read back
+through the precompile. A wrong fill stops the market (close-only).
+
+**Collateral: a float, never a per-user bridge.** The pool keeps a buffer of USDC already in its Hyperliquid account.
+Margin notes stay on Elysium; the buffer backs them on Hyperliquid. The buffer is topped up in bulk, one transfer for
+everyone, sized ahead of demand so nobody waits 24 hours. Payouts come back to Elysium in about a minute. *Open: the
+buffer's size, and who funds it before the pool has fees.*
+
+**Prices** for the stop book and for checking stops come from Hyperliquid's mark through the read precompile. Nobody
+reports a price; the sequencer attests it.
+
+## 10. Plan
+
+1. **Simulation** (first, no contracts): real BTC, ETH, SOL and HYPE history, including the crash days and long funding
+   streaks. It sets G, the bucket size, the leverage caps, the per-position cap and the fund target.
+2. **Reference model**: the rules above as plain code, the source of truth for the circuits.
+3. **Circuits + contracts on Elysium testnet**: notes, stop book, backup fund, against a stand-in for Hyperliquid.
+4. **Hyperliquid**: when the precompiles (or their testnet) are available.
+5. **Audit** of the circuits and contracts, then mainnet with low caps.
+
+## 11. What stays public, stated plainly
+
+- Each position's market, side, size in lots, entry and stop bucket, as an anonymous one-off entry.
+- The stop book (sizes per price bucket) and the account's total position on Hyperliquid.
+- That margin came from Gloam's vault.
+
+What doesn't: who holds anything, how much they deposited, and which positions belong together.
