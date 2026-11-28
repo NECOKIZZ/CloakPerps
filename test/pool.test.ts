@@ -9,6 +9,7 @@ import { parseEventLogs, type Address } from "viem";
 import { MarginTree, newMarginNote, nullifierOf, ownerKey, positionCommit, randomField, type MarginNote, type Order } from "../src/sdk/notes.ts";
 import { minDeposit, type MarketParams } from "../src/sdk/rules.ts";
 import { prove } from "../src/sdk/prove.ts";
+import poseidon from "poseidon-solidity";
 
 const usd = (x: number) => BigInt(Math.round(x * 1e6));
 const BTC: MarketParams = { K: 10_000n, maxLev: 10n, maxLossBps: 8000n, gapBps: 500n, feeBps: 5n };
@@ -17,15 +18,20 @@ async function deploy() {
   const { viem } = await hre.network.connect();
   const [admin, alice, bob] = await viem.getWalletClients();
   const pub = await viem.getPublicClient();
-  const t3 = await viem.deployContract("poseidon-solidity/PoseidonT3.sol:PoseidonT3");
-  const t5 = await viem.deployContract("poseidon-solidity/PoseidonT5.sol:PoseidonT5");
+  // Poseidon from poseidon-solidity's fixed, compact bytecode (compiled from source it's far over the size limits).
+  const deployRaw = async (bytecode: `0x${string}`) => {
+    const hash = await admin!.deployContract({ abi: [], bytecode });
+    return { address: (await pub.waitForTransactionReceipt({ hash })).contractAddress! };
+  };
+  const t3 = await deployRaw(poseidon.PoseidonT3.bytecode as `0x${string}`);
+  const t5 = await deployRaw(poseidon.PoseidonT5.bytecode as `0x${string}`);
   const usdc = await viem.deployContract("TestUSDC");
   const core = await viem.deployContract("MockHyperCore");
   const v = await Promise.all(["OpenVerifier", "OwnVerifier", "ClaimVerifier", "SpendVerifier"].map((n) => viem.deployContract(n)));
   const pool = await viem.deployContract(
     "CloakPerps",
     [usdc.address, core.address, v[0]!.address, v[1]!.address, v[2]!.address, v[3]!.address],
-    { libraries: { "poseidon-solidity/PoseidonT3.sol:PoseidonT3": t3.address, "poseidon-solidity/PoseidonT5.sol:PoseidonT5": t5.address } },
+    { libraries: { "npm/poseidon-solidity@0.0.5/PoseidonT3.sol:PoseidonT3": t3.address, "npm/poseidon-solidity@0.0.5/PoseidonT5.sol:PoseidonT5": t5.address } },
   );
   await core.write.setAsset([0, usd(60_000), BTC.K]);
   await pool.write.listMarket([0, {

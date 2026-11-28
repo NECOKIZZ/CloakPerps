@@ -29,6 +29,11 @@ export async function prove(name: CircuitName, input: Input): Promise<Proved> {
     str,
     join(BUILD, name, `${name}_js`, `${name}.wasm`),
     join(BUILD, name, `${name}.zkey`),
+    undefined,
+    undefined,
+    // ffjavascript's worker threads don't start under some module loaders (tsx), and a proof then never returns.
+    // These circuits are small: one thread proves them in well under a second.
+    { singleThread: true },
   );
   const n = (x: string) => BigInt(x);
   return {
