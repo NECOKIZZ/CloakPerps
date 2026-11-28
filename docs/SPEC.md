@@ -134,7 +134,7 @@ the trader's).
    From the simulations, the worst-placed loss per dollar of exposed positions (X − G) is: BTC 0.4% in today's market
    (5.6% counting March 2020), ETH 6.5% (Oct 10 2025, a Binance spot spike), SOL 0 in today's market (19% counting May
    2021), HYPE 12.3% (Oct 10 2025). With stops spread out, as in the pool simulation, real deficits were far smaller:
-   none at all in today's market with 5-second fills, and at most 0.1% of open interest on any crash day
+   none at all with 5-second fills, in today's market or on any crash day
    ([SIM-POOL.md](SIM-POOL.md)). The rule is for a crowded book, where many stops sit at the same level.
 3. **Close-only when the fund is low.** If the fund falls below its target, the market takes only closing orders until
    it's refilled.
@@ -202,9 +202,9 @@ Margin notes stay on Elysium; the buffer backs them on Hyperliquid. The buffer i
 everyone, sized ahead of demand so nobody waits 24 hours. Payouts come back to Elysium in about a minute.
 
 **How big** ([SIM-POOL.md](SIM-POOL.md)): margin at 10x on the net of everyone's positions, plus the account's worst
-fall within any 24 hours. In the pool simulation (65% of traders long) that came to **10–16% of open interest** in
-today's market, and up to **24%** in the worst month on record (ETH, May 2021). So $1M of open positions needs about
-$150k to $250k on Hyperliquid. The float caps open interest: an open that would push the requirement past the float
+fall within any 24 hours. In the pool simulation (65% of traders long, 10x at most) that came to **9–12% of open
+interest** in today's market, and up to **14%** in the worst months on record (BTC, March 2020; SOL, May 2021). So $1M
+of open positions needs about $120k to $150k on Hyperliquid. The float caps open interest: an open that would push the requirement past the float
 is refused. *Open: who funds the float before the pool has fees.*
 
 **Prices** for the stop book and for checking stops come from Hyperliquid's mark through the read precompile. Nobody
