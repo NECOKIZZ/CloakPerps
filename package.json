@@ -11,19 +11,34 @@
     "compile": "hardhat compile",
     "deploy": "tsx scripts/deploy.ts",
     "keeper": "tsx scripts/keeper.ts",
-    "demo": "tsx scripts/demo.ts"
+    "demo": "tsx scripts/demo.ts",
+    "app:assets": "tsx scripts/app-assets.ts",
+    "app": "npm run app:assets && vite app",
+    "app:build": "npm run app:assets && vite build app",
+    "test:ui": "tsx scripts/ui-test.ts"
   },
   "devDependencies": {
+    "@fontsource-variable/geist": "5.3.0",
+    "@fontsource-variable/inter": "5.1.0",
+    "@fontsource-variable/inter-tight": "5.1.0",
     "@nomicfoundation/hardhat-viem": "3.1.0",
     "@types/node": "22.10.2",
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "@vitejs/plugin-react": "4.3.4",
+    "buffer": "6.0.3",
     "circom2": "0.2.23",
     "circomlib": "2.0.5",
     "hardhat": "3.21.2",
+    "lightweight-charts": "4.2.3",
     "poseidon-lite": "0.3.0",
     "poseidon-solidity": "0.0.5",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
     "snarkjs": "0.7.6",
     "tsx": "4.19.2",
     "typescript": "5.7.2",
-    "viem": "2.57.18"
+    "viem": "2.57.18",
+    "vite": "5.4.11"
   }
 }

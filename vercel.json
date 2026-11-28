@@ -1,0 +1,5 @@
+{
+  "installCommand": "npm ci",
+  "buildCommand": "npx hardhat compile && npm run app:build",
+  "outputDirectory": "app/dist"
+}

@@ -4,3 +4,6 @@ build/
 artifacts/
 cache/
 deployments/chain-31337.json
+app/public/circuits/
+app/public/deployment.json
+app/dist/

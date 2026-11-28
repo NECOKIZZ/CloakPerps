@@ -6,7 +6,7 @@
  * Runs in browsers and Node: ABIs and the prover are passed in (src/sdk/node.ts supplies Node's).
  */
 import type { Abi, Address, Hex, PublicClient, WalletClient } from "viem";
-import type { Deployment } from "../deploy/deploy.ts";
+import type { Deployment } from "../deploy/types.ts";
 import { MarginTree, marginLeaf, newMarginNote, nullifierOf, ownerKey, positionCommit, randomField, type MarginNote, type Order } from "./notes.ts";
 import { minDeposit, type MarketParams } from "./rules.ts";
 import type { Prover } from "./prove.ts";

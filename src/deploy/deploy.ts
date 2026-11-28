@@ -7,20 +7,9 @@ import poseidon from "poseidon-solidity";
 import type { Address, Hex, PublicClient, WalletClient } from "viem";
 import { ARTIFACTS, artifact, link } from "./artifacts.ts";
 import { MARKETS } from "./markets.ts";
+import type { Deployment } from "./types.ts";
 
-export interface Deployment {
-  chainId: number;
-  deployedAt: string;
-  block: string;
-  poseidonT3: Address;
-  poseidonT5: Address;
-  usdc: Address;
-  core: Address;
-  verifiers: { open: Address; own: Address; claim: Address; spend: Address };
-  pool: Address;
-  markets: { id: number; coin: string; asset: number }[];
-  note: string;
-}
+export type { Deployment } from "./types.ts";
 
 export async function deployAll(wallet: WalletClient, pub: PublicClient, initialMarks: Record<string, bigint>): Promise<Deployment> {
   const account = wallet.account!;

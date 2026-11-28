@@ -3,13 +3,17 @@
  *
  *   npm run setup
  *
+ * The proving keys go to keys/ (committed, next to the verifiers they match): every app and client must prove with the
+ * same keys the deployed verifiers check. A circuit whose keys exist is skipped; FORCE=1 makes new ones (and then
+ * the contracts must be redeployed).
+ *
  * DEVELOPMENT ONLY. The powers of tau and the phase-2 contribution are generated here, from local randomness, by one
  * party: whoever ran this could forge proofs. Mainnet needs phase 1 from a public ceremony (Hermez / PSE) and a phase-2
  * ceremony with independent contributors.
  */
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -36,6 +40,11 @@ function ptau(): string {
 }
 
 function circuit(name: string, pot: string) {
+  const keys = join(ROOT, "keys", name);
+  if (existsSync(join(keys, `${name}.zkey`)) && !process.env.FORCE) {
+    console.log(`circuit ${name}: keys exist (FORCE=1 to make new ones)`);
+    return;
+  }
   const dir = join(BUILD, "circuits", name);
   mkdirSync(dir, { recursive: true });
   const r1cs = join(dir, `${name}.r1cs`);
@@ -53,8 +62,14 @@ function circuit(name: string, pot: string) {
     .replace(/pragma solidity [^;]+;/, "pragma solidity 0.8.28;");
   mkdirSync(join(ROOT, "contracts", "verifiers"), { recursive: true });
   writeFileSync(join(ROOT, "contracts", "verifiers", `${contract}.sol`), src);
+  mkdirSync(join(keys, `${name}_js`), { recursive: true });
+  copyFileSync(zf, join(keys, `${name}.zkey`));
+  copyFileSync(join(dir, `${name}.vkey.json`), join(keys, `${name}.vkey.json`));
+  copyFileSync(join(dir, `${name}_js`, `${name}.wasm`), join(keys, `${name}_js`, `${name}.wasm`));
 }
 
-const pot = ptau();
-for (const c of process.argv.length > 2 ? process.argv.slice(2) : CIRCUITS) circuit(c, pot);
+const wanted = process.argv.length > 2 ? process.argv.slice(2) : [...CIRCUITS];
+const needed = wanted.filter((c) => process.env.FORCE || !existsSync(join(ROOT, "keys", c, `${c}.zkey`)));
+const pot = needed.length ? ptau() : "";
+for (const c of wanted) circuit(c, pot);
 console.log("done");

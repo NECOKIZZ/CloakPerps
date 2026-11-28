@@ -33,7 +33,9 @@ contracts/            the pool (CloakPerps.sol), the margin tree, the Hyperliqui
 src/sdk/              notes, the margin tree, the open rules in integers, proving
 src/model/            the rules in floating point, for the simulations
 sim/                  simulations on real price history
-scripts/setup.ts      builds the circuits, their keys and their Solidity verifiers (development keys)
+app/                  the trading page (Vite + React): Cloak's look, Hyperliquid's layout and market data
+keys/                 the circuits' proving keys and wasm, matching contracts/verifiers (development keys)
+scripts/setup.ts      builds the circuits, their keys and their Solidity verifiers (skips circuits that have keys)
 test/                 rules, circuits, and the whole flow on Hardhat's chain with real proofs
 ```
 
@@ -66,7 +68,19 @@ KEEPER_PK=0x... npm run keeper
 TRADER_PK=0x... npm run demo
 ```
 
-`npm run setup` builds development proving keys from local randomness: fine for testing, never for mainnet. The
+The trading page (Cloak's look, laid out like Hyperliquid's perps page; market data straight from Hyperliquid):
+
+```bash
+npm run app
+```
+
+The whole page in a real browser, against a local chain with the contracts deployed and the keeper running:
+
+```bash
+npm run test:ui
+```
+
+The proving keys in `keys/` were made by `npm run setup` from local randomness: fine for testnet, never for mainnet. The
 simulations (`npm run sim:gaps`, `npm run sim:pool`) download Binance's public candle archive into `data/`
 (git-ignored) on their first run.
 
