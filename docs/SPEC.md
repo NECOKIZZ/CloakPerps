@@ -107,8 +107,22 @@ gap means the deposit absorbs it.
 
 0. **Per-position cap at launch** (like Unseen's $50,000 per account on BTC and ETH) *(sim)*, on top of the market caps.
 1. **The backup fund pays it.** It's funded from trading fees from day one.
-2. **Caps keep the fund big enough.** Open size per market is capped so that the worst gap in the simulation's history,
-   on every open position at once, is covered by the fund. The caps grow only as the fund grows.
+2. **Caps keep the fund big enough, read off the public stop book.** A gap of X from a price p fills every stop between
+   p and p·(1 − X) near p·(1 − X), and each such position loses at most X − G of its notional beyond its deposit. The
+   stop book shows the size in every band, so the contract can check, without seeing a single position:
+
+   ```
+   fund ≥ max over bands of  (notional with stops in the band) × (X − G)
+   X = the worst 5-second move on record for the market (SIM-GAPS.md)
+   ```
+
+   An open that would break it is refused. The caps grow only as the fund grows.
+
+   From the simulations, the worst-placed loss per dollar of exposed positions (X − G) is: BTC 2.4% in today's market
+   (7.6% counting March 2020), ETH 8.5% (Oct 10 2025, a Binance spot spike), SOL 0 in today's market (19% counting May
+   2021), HYPE 12.3% (Oct 10 2025). With stops spread out, as in the pool simulation, real deficits were far smaller:
+   none at all in today's market with 5-second fills, and at most 0.1% of open interest on any crash day
+   ([SIM-POOL.md](SIM-POOL.md)). The rule is for a crowded book, where many stops sit at the same level.
 3. **Close-only when the fund is low.** If the fund falls below its target, the market takes only closing orders until
    it's refilled.
 4. **No socialized losses.** We never charge one trader for another's gap. If 1–3 ever fail, the market stops and the
@@ -171,8 +185,13 @@ through the precompile. A wrong fill stops the market (close-only).
 
 **Collateral: a float, never a per-user bridge.** The pool keeps a buffer of USDC already in its Hyperliquid account.
 Margin notes stay on Elysium; the buffer backs them on Hyperliquid. The buffer is topped up in bulk, one transfer for
-everyone, sized ahead of demand so nobody waits 24 hours. Payouts come back to Elysium in about a minute. *Open: the
-buffer's size, and who funds it before the pool has fees.*
+everyone, sized ahead of demand so nobody waits 24 hours. Payouts come back to Elysium in about a minute.
+
+**How big** ([SIM-POOL.md](SIM-POOL.md)): margin at 10x on the net of everyone's positions, plus the account's worst
+fall within any 24 hours. In the pool simulation (65% of traders long) that came to **10–16% of open interest** in
+today's market, and up to **24%** in the worst month on record (ETH, May 2021). So $1M of open positions needs about
+$150k to $250k on Hyperliquid. The float caps open interest: an open that would push the requirement past the float
+is refused. *Open: who funds the float before the pool has fees.*
 
 **Prices** for the stop book and for checking stops come from Hyperliquid's mark through the read precompile. Nobody
 reports a price; the sequencer attests it.
@@ -180,7 +199,9 @@ reports a price; the sequencer attests it.
 ## 10. Plan
 
 1. **Simulation** (first, no contracts): real BTC, ETH, SOL and HYPE history, including the crash days and long funding
-   streaks. It sets G, the bucket size, the leverage caps, the per-position cap and the fund target.
+   streaks. It sets G, the bucket size, the leverage caps, the per-position cap and the fund target. *First pass done:
+   [SIM-GAPS.md](SIM-GAPS.md) and [SIM-POOL.md](SIM-POOL.md). Still open: the bucket size, the per-position cap, and
+   a crowded-book run (stops clustered at round numbers).*
 2. **Reference model**: the rules above as plain code, the source of truth for the circuits.
 3. **Circuits + contracts on Elysium testnet**: notes, stop book, backup fund, against a stand-in for Hyperliquid.
 4. **Hyperliquid**: when the precompiles (or their testnet) are available.
