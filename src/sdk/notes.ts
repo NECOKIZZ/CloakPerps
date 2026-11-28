@@ -1,7 +1,6 @@
 /**
  * Notes, as circuits/lib/notes.circom defines them, and the margin tree as the contract keeps it.
  */
-import { randomBytes } from "node:crypto";
 import { poseidon1, poseidon2, poseidon4, poseidon10 } from "poseidon-lite";
 
 /** BN254's scalar field: every note value lives in it. */
@@ -9,7 +8,8 @@ export const FIELD = 21888242871839275222246405745257275088548364400416034343698
 
 /** A random field element (248 bits, below the field's size). */
 export function randomField(): bigint {
-  return BigInt("0x" + randomBytes(31).toString("hex"));
+  const b = crypto.getRandomValues(new Uint8Array(31));
+  return BigInt("0x" + Array.from(b, (x) => x.toString(16).padStart(2, "0")).join(""));
 }
 
 export const ownerKey = (secret: bigint) => poseidon1([secret]);

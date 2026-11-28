@@ -1,0 +1,15 @@
+/** Proving in Node, from build/circuits (npm run setup). */
+import { join } from "node:path";
+import { proverAt, type CircuitName, type Input } from "./prove.ts";
+
+export const prove = proverAt(join(import.meta.dirname, "..", "..", "build", "circuits"));
+
+/** Whether a witness exists: the circuit's constraints hold for this input. */
+export async function satisfies(name: CircuitName, input: Input): Promise<boolean> {
+  try {
+    await prove(name, input);
+    return true;
+  } catch {
+    return false;
+  }
+}

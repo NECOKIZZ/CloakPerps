@@ -10,11 +10,11 @@ import { readFileSync } from "node:fs";
 import { clients } from "../src/deploy/chain.ts";
 import type { Deployment } from "../src/deploy/deploy.ts";
 import { ARTIFACTS, artifact } from "../src/deploy/artifacts.ts";
-import { Trader } from "../src/sdk/trader.ts";
+import { nodeTrader } from "../src/sdk/node.ts";
 
 const dep: Deployment = JSON.parse(readFileSync(process.env.DEPLOYMENT ?? "deployments/elysium-testnet.json", "utf8"));
 const { pub, wallet } = await clients("TRADER_PK");
-const t = new Trader(wallet, pub, dep);
+const t = nodeTrader(wallet, pub, dep);
 const usd = (x: number) => BigInt(Math.round(x * 1e6));
 const fmt = (x: bigint) => `$${(Number(x) / 1e6).toFixed(2)}`;
 const wait = async (what: string, ok: () => Promise<boolean>) => {

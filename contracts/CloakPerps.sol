@@ -154,6 +154,9 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
     event BatchSettled(uint8 indexed market, uint64 cloid, uint64 px, bool filled);
     event Claimed(uint256 indexed commit, uint256 newLeaf, uint256 gain, uint256 loss, uint256 deficit);
     event Spent(uint256 indexed nullifier, address to, uint256 amount);
+    /// @notice A new note's details (amount or deposit, salt), encrypted to its owner, so any device can find its notes
+    ///         again from the chain with the owner's key. The contract never reads it.
+    event Memo(uint256 indexed note, bytes data);
 
     error Unauthorized();
     error BadProof();
@@ -208,22 +211,24 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
     // ------------------------------------------------------------------------------------------------------------
 
     /// @notice USDC in, as a margin note for `ownerPk`. The deposit (amount, depositor) is public, as any deposit is.
-    function deposit(uint256 amount, uint256 ownerPk, uint256 salt) external returns (uint256 leaf) {
+    function deposit(uint256 amount, uint256 ownerPk, uint256 salt, bytes calldata memo) external returns (uint256 leaf) {
         require(amount > 0 && amount < 2 ** 48 && ownerPk < FIELD && salt < FIELD, "bad deposit");
         require(usdc.transferFrom(msg.sender, address(this), amount));
         leaf = PoseidonT5.hash([uint256(1), amount, ownerPk, salt]);
         _insert(leaf);
         emit Deposited(leaf, amount);
+        emit Memo(leaf, memo);
     }
 
     /// @notice A margin note out: `amountOut` to `to`, the rest as a change note.
-    function spend(Proof calldata p, uint256 root_, uint256 nullifier, uint256 changeCommit, uint256 amountOut, address to) external {
+    function spend(Proof calldata p, uint256 root_, uint256 nullifier, uint256 changeCommit, uint256 amountOut, address to, bytes calldata changeMemo) external {
         if (!isKnownRoot(root_)) revert UnknownRoot();
         if (nullified[nullifier]) revert Spent_();
         uint256[5] memory pub = [root_, nullifier, changeCommit, amountOut, uint256(uint160(to))];
         if (!spendVerifier.verifyProof(p.a, p.b, p.c, pub)) revert BadProof();
         nullified[nullifier] = true;
         _insert(changeCommit);
+        emit Memo(changeCommit, changeMemo);
         require(usdc.transfer(to, amountOut));
         emit Spent(nullifier, to, amountOut);
     }
@@ -253,7 +258,7 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         return uint64((n + d - 1) / d);
     }
 
-    function open(Proof calldata p, OpenArgs calldata o) external {
+    function open(Proof calldata p, OpenArgs calldata o, bytes calldata changeMemo, bytes calldata positionMemo) external {
         Market storage m = markets[o.market];
         if (!m.listed || m.closeOnly || fund < 0) revert MarketClosed();
         if (o.lots > m.maxPositionLots || m.openLots + o.lots > m.maxOpenLots) revert TooLarge();
@@ -268,6 +273,8 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         if (!openVerifier.verifyProof(p.a, p.b, p.c, pub)) revert BadProof();
         nullified[o.nullifier] = true;
         _insert(o.changeCommit);
+        emit Memo(o.changeCommit, changeMemo);
+        emit Memo(o.positionCommit, positionMemo);
         Position storage pos = positions[o.positionCommit];
         pos.market = o.market;
         pos.long = o.long;
@@ -549,7 +556,7 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
 
     /// @notice A closed (or fired, or cancelled) position becomes a new margin note: deposit + gain - loss. What the
     ///         deposit can't cover (`deficit`) the backup fund pays.
-    function claim(Proof calldata pr, uint256 commit, uint256 deficit, uint256 newCommit) external {
+    function claim(Proof calldata pr, uint256 commit, uint256 deficit, uint256 newCommit, bytes calldata memo) external {
         Position storage p = positions[commit];
         (uint256 gain, uint256 loss, uint256 closeFee) = outcomeOf(commit);
         uint256[11] memory pub = [
@@ -559,6 +566,7 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         p.state = CLAIMED;
         fund += int256(closeFee) - int256(deficit);
         _insert(newCommit);
+        emit Memo(newCommit, memo);
         emit Claimed(commit, newCommit, gain, loss, deficit);
     }
 

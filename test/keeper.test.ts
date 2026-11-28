@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import hre from "hardhat";
 import { deployAll } from "../src/deploy/deploy.ts";
 import { Keeper, type Quote } from "../src/keeper/keeper.ts";
-import { Trader } from "../src/sdk/trader.ts";
+import { nodeTrader } from "../src/sdk/node.ts";
 import type { Order } from "../src/sdk/notes.ts";
 
 const usd = (x: number) => BigInt(Math.round(x * 1e6));
@@ -24,7 +24,7 @@ async function setup() {
   let clock = Date.UTC(2026, 10, 28, 12, 0, 30);
   const keeper = new Keeper(admin as never, pub as never, dep, { prices: async () => quotes }, () => clock);
   const trader = async (w: typeof alice) => {
-    const t = new Trader(w as never, pub as never, dep);
+    const t = nodeTrader(w as never, pub as never, dep);
     await t.mintTestUsdc(usd(20_000));
     await t.deposit(usd(10_000));
     return t;

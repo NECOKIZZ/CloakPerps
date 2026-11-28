@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MarginTree, newMarginNote, nullifierOf, ownerKey, positionCommit, randomField, type Order } from "../src/sdk/notes.ts";
 import { checkOpen, feeOf, minDeposit, type MarketParams } from "../src/sdk/rules.ts";
-import { prove, satisfies } from "../src/sdk/prove.ts";
+import { prove, satisfies } from "../src/sdk/prove-node.ts";
 
 const BTC: MarketParams = { K: 10_000n, maxLev: 10n, maxLossBps: 8000n, gapBps: 500n, feeBps: 5n };
 const usd = (x: number) => BigInt(Math.round(x * 1e6));
