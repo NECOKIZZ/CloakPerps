@@ -90,8 +90,11 @@ gap means the deposit absorbs it.
 
 - A stop that fills within ~5 seconds slips far less than 1-minute candles suggest: BTC's worst 1-minute move (28%,
   Jul 26 2021, a single-venue wick) was 3.4% at 5 seconds.
-- **BTC and ETH, G = 3%:** covers their worst days at 5 seconds since 2021, except one: ETH rose 7.2% within 5 seconds
-  on May 19 2021. It does not cover March 2020 (BTC 10.6%, ETH 7.7% within 5 seconds). Those are the backup fund's
+- **BTC and ETH, G = 3% is not enough on the worst days.** Within 5 seconds, BTC moved up to 6.8% (May 19 2021), 5.3%
+  (Apr 18 2021) and 10.6% (Mar 12 2020); ETH up to 7.7%. Every one of the worst days sampled is from 2020–2021. Since
+  2023 the market is calmer: only 4 BTC days had any 1-minute move above 5% (one per 350 days), and none above 8%.
+  Open question for the next run: the worst 2023–2026 days at 1-second resolution, to see whether 3% holds in today's
+  market or G should be 5% (which would lower the cap to about 16x). Until then, gaps beyond G are the backup fund's
   job, and they size it (section 6).
 - **SOL:** up to 27% within 5 seconds (May 19 2021). Raised from G 5% / 10x to **G 8% / 8x**. Still not enough for that
   day, so SOL's caps stay low.
