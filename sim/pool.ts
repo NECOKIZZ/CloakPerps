@@ -21,13 +21,14 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { COINS, ROOT, cachedSecondCandles, day, funding, minuteCandles, type Candle, type Coin } from "./data.ts";
-import { MARKETS, checkOpen, maxLossShareAt, minDeposit, settle, storedLevel, effectiveStop, fee, type Side, type Position, type Market } from "../src/model/rules.ts";
+import { MARKETS, takeProfitHit, checkOpen, maxLossShareAt, minDeposit, settle, storedLevel, effectiveStop, fee, type Side, type Position, type Market } from "../src/model/rules.ts";
 
 // The trader population. Scaled to a target open interest per coin; results are reported relative to it.
 const TARGET_OI = 1_000_000; // USD of notional open on average
 const MEAN_NOTIONAL = 5_000; // per position
 const MEAN_HOLD_MIN = 12 * 60;
 const LONG_SHARE = 0.65; // crowds lean long
+const TP_SHARE = 0.5; // traders who set a take-profit
 const FAST_SLIP = 0.0005;
 const FILL_DELAY_MS = 5_000; // a stop's order fills within 5 s of the price reaching it
 const HL_MARGIN_LEVERAGE = 10; // the float keeps the pool's account at 10x or less on its net
@@ -50,6 +51,7 @@ interface Result {
   avgOi: number;
   opened: number;
   stopped: number;
+  tookProfit: number;
   deficits: number;
   deficitUsd: number;
   worstDeficit: number;
@@ -90,7 +92,10 @@ function newPosition(m: Market, r: () => number, price: number, minute: number, 
   const room = Math.max(0, maxLossShareAt(m, leverage) * deposit - fee(m, size, price));
   const dist = (room / n) * (0.3 + 0.7 * r());
   const stop = side === 1 ? price * (1 - dist) : price * (1 + dist);
-  const req = { side, size, entry: price, stop };
+  // Half the traders set a take-profit, one to three times as far as their stop.
+  const tpDist = dist * (1 + 2 * r());
+  const takeProfit = r() < TP_SHARE ? (side === 1 ? price * (1 + tpDist) : price * (1 - tpDist)) : undefined;
+  const req = { side, size, entry: price, stop, takeProfit };
   if (!checkOpen(m, { ...req, deposit }).ok) deposit = minDeposit(m, req) * 1.000001;
   const f = side === 1 ? fLong : fShort;
   const hold = -Math.log(1 - r()) * MEAN_HOLD_MIN;
@@ -145,7 +150,7 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
   const rate = TARGET_OI / (MEAN_NOTIONAL * MEAN_HOLD_MIN); // new positions per minute
   const open: Open[] = [];
   let fLong = 0, fShort = 0, fi = 0;
-  let fundBal = 0, fundMin = 0, opened = 0, stopped = 0, deficits = 0, deficitUsd = 0, worstDeficit = 0, fees = 0, traderPnl = 0;
+  let fundBal = 0, fundMin = 0, opened = 0, stopped = 0, tookProfit = 0, deficits = 0, deficitUsd = 0, worstDeficit = 0, fees = 0, traderPnl = 0;
   let oiSum = 0;
   // The pool's Hyperliquid account: its net position, and its running PnL, to size the float.
   let hlPnl = 0;
@@ -200,6 +205,12 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
         close(p, px);
         stopped++;
         open.splice(j, 1);
+      } else if (p.takeProfit !== undefined && takeProfitHit(p.side, p.takeProfit, p.side === 1 ? k.h : k.l)) {
+        // At the take-profit, or at the open if the minute opened past it (a gap in the trader's favour).
+        const px = p.side === 1 ? Math.max(p.takeProfit, k.o) : Math.min(p.takeProfit, k.o);
+        close(p, px * (1 - p.side * FAST_SLIP));
+        tookProfit++;
+        open.splice(j, 1);
       } else if (i >= p.closeAt) {
         close(p, k.c);
         open.splice(j, 1);
@@ -235,7 +246,7 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
   return {
     minutes: candles.length,
     avgOi: oiSum / candles.length,
-    opened, stopped, deficits, deficitUsd, worstDeficit, fees,
+    opened, stopped, tookProfit, deficits, deficitUsd, worstDeficit, fees,
     fundNeeded: -fundMin,
     worstDay: Math.max(0, ...dayDeficit.values()),
     secondDays: seconds.days,
@@ -256,8 +267,9 @@ async function main() {
   out("funding, under the rules in src/model/rules.ts (mandatory stop, safety deposit, the market's leverage cap and G).");
   out();
   out(`**Population:** about ${usd(TARGET_OI)} of positions open on average per coin, ${usd(MEAN_NOTIONAL)} each on average,`);
-  out(`held about ${MEAN_HOLD_MIN / 60} hours unless stopped, ${LONG_SHARE * 100}% long. Leverage uniform up to the cap; stops`);
-  out("between 30% and 100% of the farthest the rules allow. Fees 0.05% a side, all to the backup fund.");
+  out(`held about ${MEAN_HOLD_MIN / 60} hours unless stopped, ${LONG_SHARE * 100}% long. Leverage uniform up to the cap (10x at`);
+  out("most); stops between 30% and 100% of the farthest the rules allow; half set a take-profit one to three times as far");
+  out("as their stop. Fees 0.05% a side, all to the backup fund.");
   out();
   out("**Fills:** *5 s* is a stop filled within 5 seconds of the price reaching it: on days with 1-second data (each coin's");
   out("worst days, from the gap run; counted in the table) at the worst price in those 5 seconds, on other days at the stop");
@@ -276,14 +288,14 @@ async function main() {
     out();
     out(`## ${s.name}`);
     out();
-    out("| Coin | Fill | Days with 1-s data | Positions | Stopped | With a deficit | Deficits, total | Worst day | Fees to the fund | Fund needed | Float needed |");
-    out("|---|---|---|---|---|---|---|---|---|---|---|");
+    out("| Coin | Fill | Days with 1-s data | Positions | Stopped | Took profit | With a deficit | Deficits, total | Worst day | Fees to the fund | Fund needed | Float needed |");
+    out("|---|---|---|---|---|---|---|---|---|---|---|---|");
     for (const id of s.coins) {
       const c = COINS.find((x) => x.coin === id)!;
       for (const mode of ["5 s", "slow"] as Fill[]) {
         const res = await run(c, s, mode, seed);
         const oi = res.avgOi;
-        out(`| ${id} | ${mode} | ${mode === "slow" ? "–" : res.secondDays} | ${res.opened.toLocaleString("en-US")} | ${pctOf(res.stopped, res.opened)} | ${res.deficits} | ${pctOf(res.deficitUsd, oi)} | ${pctOf(res.worstDay, oi)} | ${pctOf(res.fees, oi)} | **${pctOf(res.fundNeeded, oi)}** | **${pctOf(res.floatNeeded, oi)}** |`);
+        out(`| ${id} | ${mode} | ${mode === "slow" ? "–" : res.secondDays} | ${res.opened.toLocaleString("en-US")} | ${pctOf(res.stopped, res.opened)} | ${pctOf(res.tookProfit, res.opened)} | ${res.deficits} | ${pctOf(res.deficitUsd, oi)} | ${pctOf(res.worstDay, oi)} | ${pctOf(res.fees, oi)} | **${pctOf(res.fundNeeded, oi)}** | **${pctOf(res.floatNeeded, oi)}** |`);
         process.stdout.write(`${s.name} ${id} ${mode} done\n`);
       }
       seed++; // the same traders for both fills, new ones per coin

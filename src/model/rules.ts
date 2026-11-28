@@ -24,10 +24,14 @@ export interface Market {
   bucketBps: number;
 }
 
-/** Placeholder values, marked (sim) in the spec: the simulation sets them. */
+/** No market opens above this at launch, whatever its own cap (docs/SPEC.md, section 5). */
+export const LAUNCH_MAX_LEVERAGE = 10;
+
+/** Values marked (sim) in the spec, set from docs/SIM-GAPS.md. */
 export const MARKETS: Record<string, Market> = {
-  BTC: { symbol: "BTC", maxLeverage: 20, gap: 0.03, maxLossShare: 0.8, feeBps: 5, bucketBps: 25 },
-  ETH: { symbol: "ETH", maxLeverage: 20, gap: 0.03, maxLossShare: 0.8, feeBps: 5, bucketBps: 25 },
+  // BTC moved at most 5.4% within 5 s since 2023 (Oct 10 2025): G 5%.
+  BTC: { symbol: "BTC", maxLeverage: 10, gap: 0.05, maxLossShare: 0.8, feeBps: 5, bucketBps: 25 },
+  ETH: { symbol: "ETH", maxLeverage: 10, gap: 0.05, maxLossShare: 0.8, feeBps: 5, bucketBps: 25 },
   // SOL moved up to 27% within 5 s on its worst day (docs/SIM-GAPS.md): G 8%, leverage 8x.
   SOL: { symbol: "SOL", maxLeverage: 8, gap: 0.08, maxLossShare: 0.8, feeBps: 5, bucketBps: 25 },
   HYPE: { symbol: "HYPE", maxLeverage: 5, gap: 0.08, maxLossShare: 0.8, feeBps: 5, bucketBps: 25 },
@@ -35,6 +39,8 @@ export const MARKETS: Record<string, Market> = {
 
 export interface OpenRequest {
   side: Side;
+  /** An optional take-profit price, on the winning side of the entry (section 5). */
+  takeProfit?: number;
   /** Size in coins. */
   size: number;
   /** The fill price at open. */
@@ -72,8 +78,11 @@ export type OpenCheck = { ok: true; leverage: number } | { ok: false; reason: st
 export function checkOpen(m: Market, r: OpenRequest): OpenCheck {
   if (!(r.size > 0 && r.entry > 0 && r.stop > 0 && r.deposit > 0)) return { ok: false, reason: "non-positive input" };
   if (r.side === 1 ? r.stop >= r.entry : r.stop <= r.entry) return { ok: false, reason: "stop not on the losing side" };
+  if (r.takeProfit !== undefined && (r.side === 1 ? r.takeProfit <= r.entry : r.takeProfit >= r.entry)) {
+    return { ok: false, reason: "take-profit not on the winning side" };
+  }
   const leverage = notional(r.size, r.entry) / r.deposit;
-  if (leverage > m.maxLeverage) return { ok: false, reason: "leverage above the market's cap" };
+  if (leverage > Math.min(m.maxLeverage, LAUNCH_MAX_LEVERAGE)) return { ok: false, reason: "leverage above the market's cap" };
   const share = maxLossShareAt(m, leverage);
   if (share <= 0) return { ok: false, reason: "leverage too high for the market's gap" };
   const worst = lossAtStop(r) + fee(m, r.size, r.stop);
@@ -91,7 +100,7 @@ export function checkOpen(m: Market, r: OpenRequest): OpenCheck {
 export function minDeposit(m: Market, r: Omit<OpenRequest, "deposit">): number {
   const n = notional(r.size, r.entry);
   const worst = lossAtStop(r) + fee(m, r.size, r.stop);
-  return Math.max(n / m.maxLeverage, worst / m.maxLossShare, worst + n * m.gap);
+  return Math.max(n / Math.min(m.maxLeverage, LAUNCH_MAX_LEVERAGE), worst / m.maxLossShare, worst + n * m.gap);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -112,6 +121,22 @@ export function effectiveStop(side: Side, level: number, fundingNow: number): nu
 export function stopHit(side: Side, level: number, fundingNow: number, mark: number): boolean {
   const s = effectiveStop(side, level, fundingNow);
   return side === 1 ? mark <= s : mark >= s;
+}
+
+/**
+ * Whether a mark price has reached a take-profit. A take-profit is a plain price: unlike the stop it doesn't move with
+ * funding, because it only ever closes a position in profit and never protects anyone else's money.
+ */
+export function takeProfitHit(side: Side, takeProfit: number, mark: number): boolean {
+  return side === 1 ? mark >= takeProfit : mark <= takeProfit;
+}
+
+/**
+ * A take-profit, moved onto a bucket edge toward the entry (a long's down, a short's up): it may fire a little sooner
+ * than asked, never later.
+ */
+export function roundTakeProfit(m: Market, side: Side, takeProfit: number): number {
+  return roundStop(m, (side === 1 ? -1 : 1) as Side, takeProfit);
 }
 
 // ---------------------------------------------------------------------------------------------------------------

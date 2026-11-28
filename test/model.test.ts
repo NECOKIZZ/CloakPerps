@@ -10,17 +10,36 @@ import {
   stopHit,
   settle,
   roundStop,
+  roundTakeProfit,
+  takeProfitHit,
   lossAtStop,
   type Side,
 } from "../src/model/rules.ts";
 
 const BTC = MARKETS.BTC!;
 
-test("the stop rule matches the spec's table (BTC, G = 3%)", () => {
+test("the stop rule matches the spec's table (BTC, G = 5%)", () => {
   assert.equal(maxLossShareAt(BTC, 2), 0.8);
-  assert.equal(maxLossShareAt(BTC, 5), 0.8);
-  assert.ok(Math.abs(maxLossShareAt(BTC, 10) - 0.7) < 1e-12);
-  assert.ok(Math.abs(maxLossShareAt(BTC, 20) - 0.4) < 1e-12);
+  assert.ok(Math.abs(maxLossShareAt(BTC, 5) - 0.75) < 1e-12);
+  assert.ok(Math.abs(maxLossShareAt(BTC, 10) - 0.5) < 1e-12);
+});
+
+test("no market opens above 10x", () => {
+  for (const m of Object.values(MARKETS)) {
+    const r = { side: 1 as Side, size: 1, entry: 100, stop: 99.9 };
+    assert.equal(checkOpen(m, { ...r, deposit: 100 / 10.5 }).ok, false, m.symbol);
+    assert.ok(100 / minDeposit(m, r) <= 10 + 1e-9, m.symbol);
+  }
+});
+
+test("a take-profit must be on the winning side, and rounds toward the entry", () => {
+  const base = { side: 1 as Side, size: 1, entry: 60000, stop: 58000, deposit: 6000 };
+  assert.equal(checkOpen(BTC, { ...base, takeProfit: 63000 }).ok, true);
+  assert.equal(checkOpen(BTC, { ...base, takeProfit: 59000 }).ok, false);
+  assert.equal(checkOpen(BTC, { ...base, side: -1, stop: 62000, takeProfit: 61000 }).ok, false);
+  assert.ok(roundTakeProfit(BTC, 1, 63000) <= 63000 && roundTakeProfit(BTC, -1, 57000) >= 57000);
+  assert.equal(takeProfitHit(1, 63000, 63000), true);
+  assert.equal(takeProfitHit(-1, 57000, 57001), false);
 });
 
 test("minDeposit is exactly the smallest valid deposit", () => {
@@ -43,15 +62,15 @@ test("minDeposit is exactly the smallest valid deposit", () => {
 test("a stop on the winning side, or too much leverage, is refused", () => {
   assert.equal(checkOpen(BTC, { side: 1, size: 1, entry: 60000, stop: 61000, deposit: 10000 }).ok, false);
   assert.equal(checkOpen(BTC, { side: -1, size: 1, entry: 60000, stop: 59000, deposit: 10000 }).ok, false);
-  assert.equal(checkOpen(BTC, { side: 1, size: 1, entry: 60000, stop: 59900, deposit: 2000 }).ok, false); // 30x
+  assert.equal(checkOpen(BTC, { side: 1, size: 1, entry: 60000, stop: 59900, deposit: 4000 }).ok, false); // 15x
 });
 
 test("the spec's worked example: $10k long at $60k, stop 8% down", () => {
   const r = { side: 1 as Side, size: 10000 / 60000, entry: 60000, stop: 55200 };
   assert.ok(Math.abs(lossAtStop(r) - 800) < 1e-9);
   const d = minDeposit(BTC, r);
-  // 800 loss + 0.46 fee, plus a 3% gap on $10k = 300: about $1,100.46
-  assert.ok(Math.abs(d - (800 + (10000 / 60000) * 55200 * 5e-4 + 300)) < 1e-6);
+  // 800 loss + 0.46 fee, plus a 5% gap on $10k = 500: about $1,300.46
+  assert.ok(Math.abs(d - (800 + (10000 / 60000) * 55200 * 5e-4 + 500)) < 1e-6);
 });
 
 test("a stored level fires exactly when the funding-adjusted loss reaches the stop's loss", () => {
@@ -78,7 +97,7 @@ test("settle: a clean stop pays back the safety deposit, a gap eats it, a deeper
   const p = { ...r, deposit, fundingAtOpen: 0 };
   const clean = settle(BTC, p, 57000, 0);
   assert.ok(clean.payout > 0 && clean.deficit === 0);
-  const gap = settle(BTC, p, 57000 * (1 - 0.029), 0); // a 2.9% gap past the stop: within G
+  const gap = settle(BTC, p, 57000 * (1 - 0.049), 0); // a 4.9% gap past the stop: within G
   assert.ok(gap.deficit === 0, "a gap within G never leaves a deficit");
   const deep = settle(BTC, p, 57000 * (1 - 0.1), 0);
   assert.ok(deep.payout === 0 && deep.deficit > 0);

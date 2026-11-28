@@ -45,11 +45,11 @@ them with Gloam.
 
 ## 4. A position note
 
-A note commits to: `market, side, size, entry, stopLevel (stored relative to funding, section 7), deposit,
-fundingIndexAtOpen, openedAt, owner secret`. It lives in a Merkle tree; spending it reveals its nullifier, never the note.
+A note commits to: `market, side, size, entry, stopLevel (stored relative to funding, section 7), takeProfit (optional),
+deposit, fundingIndexAtOpen, openedAt, owner secret`. It lives in a Merkle tree; spending it reveals its nullifier, never the note.
 
-**What the chain sees at open:** market, side, size (in standard lots), the entry (the batch's fill), and the stop
-bucket. **What it never sees:** who, the deposit, any other position of theirs, or what they do next. It's one
+**What the chain sees at open:** market, side, size (in standard lots), the entry (the batch's fill), the stop
+bucket, and the take-profit bucket if one is set. **What it never sees:** who, the deposit, any other position of theirs, or what they do next. It's one
 anonymous, one-off entry. It's never a row that builds up.
 
 **Standard lots.** Sizes come in fixed steps (as Eloscape's Split Play does with stakes), so a size doesn't fingerprint
@@ -67,15 +67,14 @@ the 20%+ left over must cover a sudden gap of **G** past the stop:
 
 ```
 loss at stop ≤ min(80%, 100% − leverage × G)      of the deposit
-G = 3% on BTC and ETH, 8% on SOL, 8% on HYPE      (sim)
+G = 5% on BTC and ETH, 8% on SOL, 8% on HYPE      (sim)
 ```
 
 | Leverage (BTC) | Most a trader can lose at the stop | Left as safety deposit |
 |---|---|---|
 | 2x | 80% | 20% |
-| 5x | 80% | 20% |
-| 10x | 70% | 30% |
-| 20x | 40% | 60% |
+| 5x | 75% | 25% |
+| 10x | 50% | 50% |
 
 The interface shows all of it before the trade: "closed at X, you lose at most Y, Z comes back to you if the stop
 fills cleanly."
@@ -84,22 +83,36 @@ fills cleanly."
 `deposit − loss at the bucket's real fill price`. A clean fill means the trader gets the rest of the deposit back. A
 gap means the deposit absorbs it.
 
-**Leverage cap:** 20x on BTC and ETH, 8x on SOL, 5x on HYPE *(sim)*.
+**Leverage cap: 10x at most on every market at launch**, whatever the market's own cap: 10x on BTC and ETH, 8x on SOL,
+5x on HYPE. It's raised only once the pool has a track record.
+
+### Take-profits
+
+A trader may set a take-profit, or none. Two ways, the trader's choice:
+
+- **On the take-profit book (default).** Like the stop book: total size per market, side and price bucket, no owners.
+  When the mark reaches a bucket, anyone may crank it and the contract closes that size on Hyperliquid. It fires even
+  while the trader is offline. It shows one more price level, in aggregate.
+- **Kept private.** The take-profit lives only in the note. The trader's device watches the price and closes when it's
+  reached. Nothing extra is public, but it only fires while the device is online.
+
+A take-profit must be on the winning side of the entry and rounds onto a bucket edge toward the entry, so it may fire a
+little sooner than asked, never later. Unlike the stop, it doesn't move with funding: it only ever closes a position in
+profit, so it never protects anyone else's money. Its fill is at the bucket or better (a gap in the trader's favour is
+the trader's).
 
 **What the first simulation says** ([SIM-GAPS.md](SIM-GAPS.md), Binance history 2020 to Oct 2026):
 
 - A stop that fills within ~5 seconds slips far less than 1-minute candles suggest: BTC's worst 1-minute move (28%,
   Jul 26 2021, a single-venue wick) was 3.4% at 5 seconds.
-- **BTC and ETH, G = 3% is not enough on the worst days.** Within 5 seconds, BTC moved up to 6.8% (May 19 2021), 5.3%
-  (Apr 18 2021) and 10.6% (Mar 12 2020); ETH up to 7.7%. Every one of the worst days sampled is from 2020–2021. Since
-  2023 the market is calmer: only 4 BTC days had any 1-minute move above 5% (one per 350 days), and none above 8%.
-  Open question for the next run: the worst 2023–2026 days at 1-second resolution, to see whether 3% holds in today's
-  market or G should be 5% (which would lower the cap to about 16x). Until then, gaps beyond G are the backup fund's
-  job, and they size it (section 6).
+- **BTC and ETH, G = 5%.** Since 2023, BTC's worst move within 5 seconds was 5.4% (Oct 10 2025); every other worst
+  day was 2.2% or less. ETH's was 11.5% (Oct 10 2025, a spike on Binance spot) and 7.7% (Feb 3 2025). In 2020–2021
+  BTC reached 10.6% (Mar 12 2020). At the 10x cap, G = 5% still lets a trader lose half their deposit at the stop.
+  Gaps beyond G are the backup fund's job (section 6).
 - **SOL:** up to 27% within 5 seconds (May 19 2021). Raised from G 5% / 10x to **G 8% / 8x**. Still not enough for that
   day, so SOL's caps stay low.
-- **HYPE:** no 1-second data (no Binance spot market). Oct 10 2025 moved 47% within a minute. G 8% / 5x is unproven
-  until Hyperliquid's own HYPE trades for that day are checked.
+- **HYPE:** 20.3% within 5 seconds on Oct 10 2025 (1-second candles built from Binance perp trades); every other worst
+  day 8.1% or less. G 8% / 5x covers every day but that one.
 - The figures are Binance's last trade. Hyperliquid's mark price is a median of several sources and moves less in a
   spike, so these are on the safe side.
 
@@ -118,8 +131,8 @@ gap means the deposit absorbs it.
 
    An open that would break it is refused. The caps grow only as the fund grows.
 
-   From the simulations, the worst-placed loss per dollar of exposed positions (X − G) is: BTC 2.4% in today's market
-   (7.6% counting March 2020), ETH 8.5% (Oct 10 2025, a Binance spot spike), SOL 0 in today's market (19% counting May
+   From the simulations, the worst-placed loss per dollar of exposed positions (X − G) is: BTC 0.4% in today's market
+   (5.6% counting March 2020), ETH 6.5% (Oct 10 2025, a Binance spot spike), SOL 0 in today's market (19% counting May
    2021), HYPE 12.3% (Oct 10 2025). With stops spread out, as in the pool simulation, real deficits were far smaller:
    none at all in today's market with 5-second fills, and at most 0.1% of open interest on any crash day
    ([SIM-POOL.md](SIM-POOL.md)). The rule is for a crowded book, where many stops sit at the same level.
@@ -156,6 +169,7 @@ one proof.
 | **Open** | A Gloam USDC note is spent; a position note is created whose deposit, leverage and stop obey section 5; the stop book and totals move by exactly the note's size |
 | **Close** | The note is in the tree and unspent; its stop level (shifted by funding) hasn't been hit since `openedAt`; payout = deposit + PnL at the close fill − funding − fees; a USDC note for the payout is created |
 | **Claim after stop** | Same, but the payout uses the bucket's real fill price, and it may be zero |
+| **Claim after take-profit** | Same, with the take-profit bucket's real fill price; the note's take-profit bucket was reached and its stop wasn't, before it |
 | **Roll / add** | Close and open in one proof |
 
 Every proof is checked against a plain reference model of the same rules (in TypeScript) on thousands of random cases.
@@ -209,8 +223,9 @@ reports a price; the sequencer attests it.
 
 ## 11. What stays public, stated plainly
 
-- Each position's market, side, size in lots, entry and stop bucket, as an anonymous one-off entry.
-- The stop book (sizes per price bucket) and the account's total position on Hyperliquid.
+- Each position's market, side, size in lots, entry, stop bucket and take-profit bucket (if on the book), as an anonymous
+  one-off entry.
+- The stop book and the take-profit book (sizes per price bucket) and the account's total position on Hyperliquid.
 - That margin came from Gloam's vault.
 
 What doesn't: who holds anything, how much they deposited, and which positions belong together.
