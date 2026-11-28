@@ -3,15 +3,16 @@
 Private perps on Hyperliquid's order book, from private balances on Elysium. A position is a private note, not a row
 in a public ledger: nobody sees who holds it, and nothing links one position to another or to a wallet.
 
-> **Early design work.** Nothing here is deployed, and nothing is audited. The spec's numbers are placeholders until
-> the simulation sets them.
+> **v0, for testnet.** Nothing here is deployed, and nothing is audited. The proving keys are development keys, and a
+> mock stands in for Hyperliquid until Kinetiq ships ElysiumCoreWriter.
 
 ## How it works, in short
 
-- **Money** stays in Gloam's vault on Elysium as private USDC notes, proven with Gloam's own circuit. Opening a
+- **Money** is private USDC margin notes (in v0 deposited directly; later straight from Gloam's vault). Opening a
   position spends one; closing it makes a new one.
-- **Positions** are notes in Cloaked Perps' own tree, proven with its own circuit: market, side, size, entry, stop,
-  deposit and funding, readable only by their holder.
+- **Positions** are notes proven with Cloaked Perps' own circuits. Each order (market, side, size, stop, take-profit)
+  is public, as the book needs it, but as an anonymous one-off entry: its owner and its deposit (so its leverage) stay
+  private, and nothing links it to the same trader's other positions.
 - **Trades** go to Hyperliquid's real book through one shared account, via Kinetiq's ElysiumCoreWriter. Hyperliquid's
   own traders take the other side; Cloaked Perps never bets against anyone.
 - **Nobody's loss reaches anybody else.** Every position has a mandatory stop and a safety deposit sized for a sudden
@@ -23,11 +24,17 @@ The full design, with its open problems, is in [docs/SPEC.md](docs/SPEC.md).
 ## Repo
 
 ```
-docs/SPEC.md        the design
-docs/SIM-GAPS.md    what price history says about gaps past a stop (generated)
-src/model/          the rules as plain code: the reference the circuits will be checked against
-sim/                simulations on real price history
-test/               tests of the model
+docs/SPEC.md          the design
+docs/PROTOCOL.md      how it's built: notes, proofs, a position's life on chain, what v0 leaves out
+docs/SIM-GAPS.md      what price history says about gaps past a stop (generated)
+docs/SIM-POOL.md      the pool on real price history: backup fund and float (generated)
+circuits/             the four proofs (circom): open, own, claim, spend
+contracts/            the pool (CloakPerps.sol), the margin tree, the Hyperliquid adapter and its test mock
+src/sdk/              notes, the margin tree, the open rules in integers, proving
+src/model/            the rules in floating point, for the simulations
+sim/                  simulations on real price history
+scripts/setup.ts      builds the circuits, their keys and their Solidity verifiers (development keys)
+test/                 rules, circuits, and the whole flow on Hardhat's chain with real proofs
 ```
 
 ## Run
@@ -37,13 +44,15 @@ npm install
 ```
 
 ```bash
-npm test
+npm run setup
 ```
 
 ```bash
-npm run sim:gaps
+npm test
 ```
 
-The simulation downloads Binance's public candle archive into `data/` (git-ignored) on its first run.
+`npm run setup` builds development proving keys from local randomness: fine for testing, never for mainnet. The
+simulations (`npm run sim:gaps`, `npm run sim:pool`) download Binance's public candle archive into `data/`
+(git-ignored) on their first run.
 
 MIT licensed.
