@@ -67,7 +67,7 @@ the 20%+ left over must cover a sudden gap of **G** past the stop:
 
 ```
 loss at stop ≤ min(80%, 100% − leverage × G)      of the deposit
-G = 3% on BTC and ETH, 5% on SOL, 8% on HYPE      (sim)
+G = 3% on BTC and ETH, 8% on SOL, 8% on HYPE      (sim)
 ```
 
 | Leverage (BTC) | Most a trader can lose at the stop | Left as safety deposit |
@@ -84,7 +84,21 @@ fills cleanly."
 `deposit − loss at the bucket's real fill price`. A clean fill means the trader gets the rest of the deposit back. A
 gap means the deposit absorbs it.
 
-**Leverage cap:** 20x on BTC and ETH, 10x on SOL, 5x on HYPE *(sim)*.
+**Leverage cap:** 20x on BTC and ETH, 8x on SOL, 5x on HYPE *(sim)*.
+
+**What the first simulation says** ([SIM-GAPS.md](SIM-GAPS.md), Binance history 2020 to Oct 2026):
+
+- A stop that fills within ~5 seconds slips far less than 1-minute candles suggest: BTC's worst 1-minute move (28%,
+  Jul 26 2021, a single-venue wick) was 3.4% at 5 seconds.
+- **BTC and ETH, G = 3%:** covers their worst days at 5 seconds since 2021, except one: ETH rose 7.2% within 5 seconds
+  on May 19 2021. It does not cover March 2020 (BTC 10.6%, ETH 7.7% within 5 seconds). Those are the backup fund's
+  job, and they size it (section 6).
+- **SOL:** up to 27% within 5 seconds (May 19 2021). Raised from G 5% / 10x to **G 8% / 8x**. Still not enough for that
+  day, so SOL's caps stay low.
+- **HYPE:** no 1-second data (no Binance spot market). Oct 10 2025 moved 47% within a minute. G 8% / 5x is unproven
+  until Hyperliquid's own HYPE trades for that day are checked.
+- The figures are Binance's last trade. Hyperliquid's mark price is a median of several sources and moves less in a
+  spike, so these are on the safe side.
 
 ## 6. When a gap is bigger than the deposit
 
