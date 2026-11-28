@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "sim"]
+  "include": ["src", "test", "sim", "scripts", "hardhat.config.ts"]
 }

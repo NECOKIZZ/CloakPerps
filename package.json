@@ -6,11 +6,21 @@
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "sim:gaps": "tsx sim/gaps.ts",
-    "sim:pool": "tsx sim/pool.ts"
+    "sim:pool": "tsx sim/pool.ts",
+    "setup": "tsx scripts/setup.ts",
+    "compile": "hardhat compile"
   },
   "devDependencies": {
+    "@nomicfoundation/hardhat-viem": "3.1.0",
     "@types/node": "22.10.2",
+    "circom2": "0.2.23",
+    "circomlib": "2.0.5",
+    "hardhat": "3.21.2",
+    "poseidon-lite": "0.3.0",
+    "poseidon-solidity": "0.0.5",
+    "snarkjs": "0.7.6",
     "tsx": "4.19.2",
-    "typescript": "5.7.2"
+    "typescript": "5.7.2",
+    "viem": "2.57.18"
   }
 }

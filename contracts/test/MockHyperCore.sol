@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.28;
+
+import {IHyperCore, IHyperCoreReceiver} from "../core/IHyperCore.sol";
+
+/// @notice A stand-in for Hyperliquid in tests: a settable mark and funding per asset, orders that fill at the mark
+///         plus a settable slippage (or not at all, past their limit), and the pool's account as Hyperliquid would
+///         keep it: its net position per asset and its cash.
+contract MockHyperCore is IHyperCore {
+    struct Asset {
+        uint64 mark;
+        int128 funding;
+        uint64 K;
+        int256 position; // lots, the pool account's net
+        int256 cost; // usd6 x K: what the position cost, to work out PnL
+    }
+
+    mapping(uint32 => Asset) public assets;
+    uint16 public slipBps;
+    /// @notice Fill orders later, when `deliver` is called, instead of at once.
+    bool public deferred;
+    struct Pending { address to; uint64 cloid; uint64 lots; uint64 px; }
+    Pending[] internal pending;
+
+    function setAsset(uint32 asset, uint64 mark, uint64 K) external {
+        assets[asset].mark = mark;
+        assets[asset].K = K;
+    }
+
+    function setMark(uint32 asset, uint64 mark) external { assets[asset].mark = mark; }
+    function setFunding(uint32 asset, int128 cumulative) external { assets[asset].funding = cumulative; }
+    function setSlip(uint16 bps) external { slipBps = bps; }
+    function setDeferred(bool on) external { deferred = on; }
+
+    function markPx(uint32 asset) external view returns (uint64) { return assets[asset].mark; }
+    function cumulativeFunding(uint32 asset) external view returns (int128) { return assets[asset].funding; }
+
+    function placeOrder(uint32 asset, bool isBuy, uint64 lots, uint64 limitPx, uint64 cloid) external {
+        Asset storage a = assets[asset];
+        uint256 px = isBuy ? uint256(a.mark) * (10_000 + slipBps) / 10_000 : uint256(a.mark) * (10_000 - slipBps) / 10_000;
+        bool fills = isBuy ? px <= limitPx : px >= limitPx;
+        uint64 filled = fills ? lots : 0;
+        if (fills) {
+            a.position += isBuy ? int256(uint256(lots)) : -int256(uint256(lots));
+            a.cost += (isBuy ? int256(1) : int256(-1)) * int256(uint256(lots) * px);
+        }
+        if (deferred) pending.push(Pending(msg.sender, cloid, filled, uint64(px)));
+        else IHyperCoreReceiver(msg.sender).onFill(cloid, filled, uint64(px));
+    }
+
+    function deliver() external {
+        for (uint256 i; i < pending.length; i++) {
+            Pending memory p = pending[i];
+            IHyperCoreReceiver(p.to).onFill(p.cloid, p.lots, p.px);
+        }
+        delete pending;
+    }
+
+    /// @notice The pool account's unrealized PnL on `asset` at the mark, in usd6 (funding left out).
+    function pnl(uint32 asset) external view returns (int256) {
+        Asset storage a = assets[asset];
+        return (a.position * int256(uint256(a.mark)) - a.cost) / int256(uint256(a.K));
+    }
+}
