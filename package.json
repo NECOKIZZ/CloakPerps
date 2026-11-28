@@ -5,8 +5,8 @@
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "fetch": "tsx sim/fetch.ts",
-    "sim:gaps": "tsx sim/gaps.ts"
+    "sim:gaps": "tsx sim/gaps.ts",
+    "sim:pool": "tsx sim/pool.ts"
   },
   "devDependencies": {
     "@types/node": "22.10.2",
