@@ -6,13 +6,27 @@
 import poseidon from "poseidon-solidity";
 import type { Address, Hex, PublicClient, WalletClient } from "viem";
 import { ARTIFACTS, artifact, link } from "./artifacts.ts";
-import { MARKETS } from "./markets.ts";
+import { MARKETS, type HyperliquidNetwork } from "./markets.ts";
 import type { Deployment } from "./types.ts";
 
 export type { Deployment } from "./types.ts";
 
-export async function deployAll(wallet: WalletClient, pub: PublicClient, initialMarks: Record<string, bigint>): Promise<Deployment> {
+export interface DeployOptions {
+  /** paper (default): MockHyperCore, fed Hyperliquid's prices by the keeper. keeper: KeeperCore on a real account. */
+  coreKind?: "paper" | "keeper";
+  hyperliquid?: HyperliquidNetwork;
+  /** keeper mode: who feeds prices and reports fills. */
+  keeper?: Address;
+  hlAccount?: Address;
+  relay?: string;
+  /** Test USDC minted and given to the backup fund (default $100,000). */
+  fundSeed?: bigint;
+}
+
+export async function deployAll(wallet: WalletClient, pub: PublicClient, initialMarks: Record<string, bigint>, opts: DeployOptions = {}): Promise<Deployment> {
   const account = wallet.account!;
+  const coreKind = opts.coreKind ?? "paper";
+  const network = opts.hyperliquid ?? "mainnet";
   const send = async (bytecode: Hex, abi: readonly unknown[] = [], args: unknown[] = []) => {
     const hash = await wallet.deployContract({ abi: abi as never, bytecode, args: args as never, account, chain: wallet.chain });
     const r = await pub.waitForTransactionReceipt({ hash });
@@ -30,7 +44,9 @@ export async function deployAll(wallet: WalletClient, pub: PublicClient, initial
   const poseidonT5 = await send(poseidon.PoseidonT5.bytecode as Hex);
   const a = (k: keyof typeof ARTIFACTS) => artifact(ARTIFACTS[k]);
   const usdc = await send(a("TestUSDC").bytecode, a("TestUSDC").abi);
-  const core = await send(a("MockHyperCore").bytecode, a("MockHyperCore").abi);
+  const core = coreKind === "paper"
+    ? await send(a("MockHyperCore").bytecode, a("MockHyperCore").abi)
+    : await send(a("KeeperCore").bytecode, a("KeeperCore").abi, [opts.keeper ?? account.address, 180n]);
   const verifiers = {
     open: await send(a("OpenVerifier").bytecode),
     own: await send(a("OwnVerifier").bytecode),
@@ -41,25 +57,44 @@ export async function deployAll(wallet: WalletClient, pub: PublicClient, initial
   const pool = await send(link(P, { PoseidonT3: poseidonT3, PoseidonT5: poseidonT5 }), P.abi, [
     usdc, core, verifiers.open, verifiers.own, verifiers.claim, verifiers.spend,
   ]);
+  if (coreKind === "keeper") await call(core, a("KeeperCore").abi, "setPool", [pool]);
 
-  const coreAbi = a("MockHyperCore").abi;
   for (const m of MARKETS) {
     const mark = initialMarks[m.coin];
     if (!mark) throw new Error(`no starting price for ${m.coin}`);
-    await call(core, coreAbi, "setAsset", [m.asset, mark, m.K]);
+    if (coreKind === "paper") await call(core, a("MockHyperCore").abi, "setAsset", [m.asset[network], mark, m.K]);
     await call(pool, P.abi, "listMarket", [m.id, {
-      listed: true, closeOnly: false, asset: m.asset, maxLev: m.maxLev, maxLossBps: m.maxLossBps, gapBps: m.gapBps,
+      listed: true, closeOnly: false, asset: m.asset[network], maxLev: m.maxLev, maxLossBps: m.maxLossBps, gapBps: m.gapBps,
       feeBps: m.feeBps, K: m.K, bucketWidth: m.bucketWidth, maxPositionLots: m.maxPositionLots,
       maxOpenLots: m.maxOpenLots, openLots: 0n, fLong: 0n, fShort: 0n, fundingSeen: 0n, seq: 0n,
+      bandWidth: m.bandWidth, gapLossBps: m.gapLossBps, netLots: 0n, pendingNet: 0n, strayLots: 0n,
     }]);
   }
+  if (coreKind === "keeper") {
+    // A first feed, so the pool isn't stale until the keeper starts (only possible while the deployer is the keeper).
+    if ((opts.keeper ?? account.address).toLowerCase() === account.address.toLowerCase()) {
+      await call(core, a("KeeperCore").abi, "feed", [MARKETS.map((m) => m.asset[network]), MARKETS.map((m) => initialMarks[m.coin]!), MARKETS.map(() => 0n), 0n]);
+    }
+  }
+
+  // The backup fund starts with test USDC, so the fund rule lets positions open from day one.
+  const seed = opts.fundSeed ?? 100_000_000_000n;
+  if (seed > 0n) {
+    await call(usdc, a("TestUSDC").abi, "mint", [account.address, seed]);
+    await call(usdc, a("TestUSDC").abi, "approve", [pool, seed]);
+    await call(pool, P.abi, "donate", [seed]);
+  }
+
   const block = await pub.getBlockNumber();
   return {
     chainId: await pub.getChainId(),
     deployedAt: new Date().toISOString(),
     block: block.toString(),
-    poseidonT3, poseidonT5, usdc, core, verifiers, pool,
-    markets: MARKETS.map(({ id, coin, asset }) => ({ id, coin, asset })),
-    note: "Cloaked Perps v0 with paper Hyperliquid (MockHyperCore fed real prices by the keeper) and a test USDC anyone may mint. Development proving keys. Testnet only.",
+    poseidonT3, poseidonT5, usdc, coreKind, core, hyperliquid: network, hlAccount: opts.hlAccount, relay: opts.relay,
+    verifiers, pool,
+    markets: MARKETS.map((m) => ({ id: m.id, coin: m.coin, asset: m.asset[network] })),
+    note: coreKind === "paper"
+      ? "Cloaked Perps with paper Hyperliquid (MockHyperCore fed real prices by the keeper) and a test USDC anyone may mint. Development proving keys. Testnet only."
+      : `Cloaked Perps trading Hyperliquid ${network} through KeeperCore (the keeper places the pool's orders with a trade-only agent key, as ElysiumCoreWriter will). Test USDC anyone may mint. Development proving keys. Testnet only.`,
   };
 }

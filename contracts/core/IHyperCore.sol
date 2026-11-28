@@ -14,6 +14,9 @@ interface IHyperCore {
     ///         zero: longs have paid). The pool charges each side the change in it.
     function cumulativeFunding(uint32 asset) external view returns (int128);
 
+    /// @notice What the pool's Hyperliquid account is worth, usd6: the float the pool's positions are margined by.
+    function accountValue() external view returns (uint256);
+
     /// @notice Places one immediate-or-cancel order for the pool's account. The fill comes back later, by
     ///         `IHyperCoreReceiver.onFill`, as on ElysiumCoreWriter (not atomic).
     function placeOrder(uint32 asset, bool isBuy, uint64 lots, uint64 limitPx, uint64 cloid) external;

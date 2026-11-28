@@ -20,6 +20,7 @@ export function artifact(path: string): Artifact {
 export const ARTIFACTS = {
   CloakPerps: "contracts/CloakPerps.sol/CloakPerps.json",
   MockHyperCore: "contracts/test/MockHyperCore.sol/MockHyperCore.json",
+  KeeperCore: "contracts/core/KeeperCore.sol/KeeperCore.json",
   TestUSDC: "contracts/test/TestUSDC.sol/TestUSDC.json",
   OpenVerifier: "contracts/verifiers/OpenVerifier.sol/OpenVerifier.json",
   OwnVerifier: "contracts/verifiers/OwnVerifier.sol/OwnVerifier.json",

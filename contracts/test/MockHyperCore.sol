@@ -16,6 +16,10 @@ contract MockHyperCore is IHyperCore {
     }
 
     mapping(uint32 => Asset) public assets;
+    /// @notice The pool account's value (the float), usd6.
+    uint256 public accountValue = 10_000_000e6;
+    /// @notice The share of each order that fills, bps (to test partial fills).
+    uint16 public fillShareBps = 10_000;
     /// @notice Who may set prices and funding: on testnet, the keeper copying Hyperliquid's real ones ("paper
     ///         Hyperliquid").
     address public feeder;
@@ -42,6 +46,8 @@ contract MockHyperCore is IHyperCore {
     function setMark(uint32 asset, uint64 mark) external onlyFeeder { assets[asset].mark = mark; }
     function setFunding(uint32 asset, int128 cumulative) external onlyFeeder { assets[asset].funding = cumulative; }
     function setSlip(uint16 bps) external onlyFeeder { slipBps = bps; }
+    function setAccountValue(uint256 v) external onlyFeeder { accountValue = v; }
+    function setFillShare(uint16 bps) external onlyFeeder { fillShareBps = bps; }
     function setDeferred(bool on) external onlyFeeder { deferred = on; }
 
     function markPx(uint32 asset) external view returns (uint64) { return assets[asset].mark; }
@@ -51,10 +57,10 @@ contract MockHyperCore is IHyperCore {
         Asset storage a = assets[asset];
         uint256 px = isBuy ? uint256(a.mark) * (10_000 + slipBps) / 10_000 : uint256(a.mark) * (10_000 - slipBps) / 10_000;
         bool fills = isBuy ? px <= limitPx : px >= limitPx;
-        uint64 filled = fills ? lots : 0;
+        uint64 filled = fills ? uint64(uint256(lots) * fillShareBps / 10_000) : 0;
         if (fills) {
-            a.position += isBuy ? int256(uint256(lots)) : -int256(uint256(lots));
-            a.cost += (isBuy ? int256(1) : int256(-1)) * int256(uint256(lots) * px);
+            a.position += isBuy ? int256(uint256(filled)) : -int256(uint256(filled));
+            a.cost += (isBuy ? int256(1) : int256(-1)) * int256(uint256(filled) * px);
         }
         if (deferred) pending.push(Pending(msg.sender, cloid, filled, uint64(px)));
         else IHyperCoreReceiver(msg.sender).onFill(cloid, filled, uint64(px));

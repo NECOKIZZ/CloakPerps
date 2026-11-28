@@ -5,7 +5,7 @@
  *
  * Runs in browsers and Node: ABIs and the prover are passed in (src/sdk/node.ts supplies Node's).
  */
-import type { Abi, Address, Hex, PublicClient, WalletClient } from "viem";
+import { encodeFunctionData, type Abi, type Address, type Hex, type PublicClient, type WalletClient } from "viem";
 import type { Deployment } from "../deploy/types.ts";
 import { MarginTree, marginLeaf, newMarginNote, nullifierOf, ownerKey, positionCommit, randomField, type MarginNote, type Order } from "./notes.ts";
 import { minDeposit, type MarketParams } from "./rules.ts";
@@ -22,7 +22,15 @@ export interface Position {
 export interface TraderDeps {
   abis: { pool: Abi; usdc: Abi };
   prove: Prover;
+  /**
+   * Sends a private action's calldata through a relay and returns the transaction hash, so the trader's wallet never
+   * sends open, close, claim or withdraw. Without one, the wallet sends them (fine for tests, not for privacy).
+   */
+  relay?: (data: Hex) => Promise<Hex>;
 }
+
+/** The pool's private actions: sent through the relay when there is one. */
+const PRIVATE = new Set(["open", "requestClose", "claim", "spend"]);
 
 /** Position states on chain. */
 export const STATE = { NONE: 0, PENDING_OPEN: 1, OPEN: 2, PENDING_CLOSE: 3, CLOSED: 4, CANCELLED: 5, CLAIMED: 6 } as const;
@@ -50,7 +58,9 @@ export class Trader {
   }
 
   private async write(address: Address, abi: Abi, functionName: string, args: unknown[]) {
-    const hash = await this.wallet.writeContract({ address, abi, functionName, args, account: this.account, chain: this.wallet.chain } as never);
+    const hash = this.deps.relay && PRIVATE.has(functionName) && address === this.dep.pool
+      ? await this.deps.relay(encodeFunctionData({ abi, functionName, args } as never))
+      : await this.wallet.writeContract({ address, abi, functionName, args, account: this.account, chain: this.wallet.chain } as never);
     const r = await this.pub.waitForTransactionReceipt({ hash });
     if (r.status !== "success") throw new Error(`${functionName} reverted: ${hash}`);
     return r;

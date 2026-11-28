@@ -26,7 +26,7 @@ interface ISpendVerifier {
     function verifyProof(uint256[2] calldata, uint256[2][2] calldata, uint256[2] calldata, uint256[5] calldata) external view returns (bool);
 }
 
-/// @title Cloaked Perps (v0, testnet)
+/// @title Cloaked Perps (testnet)
 /// @notice Private perps on Hyperliquid's book (docs/SPEC.md, docs/PROTOCOL.md).
 ///
 ///         Money lives as private margin notes in a Merkle tree. Opening a position spends one into a position note:
@@ -36,8 +36,11 @@ interface ISpendVerifier {
 ///         either, anyone may fire the cell and its whole size closes in the next batch. A closed position is claimed
 ///         into a new margin note; what its deposit can't cover, the backup fund pays.
 ///
-///         v0 is for testnet. Not yet: the fund rule read off the stop book (section 6), the float between Elysium
-///         and Hyperliquid (section 9; here every dollar stays in this contract), partial fills, Gloam deposits.
+///         Three guards keep one trader's loss from reaching another's money:
+///         - every position's stop and safety deposit, proven at open (circuits/lib/rules.circom);
+///         - the backup fund rule: stops are counted in price bands as wide as the market's worst 5-second move, and an
+///           open is refused if a gap through two neighbouring bands could cost more than the fund holds;
+///         - the float rule: an open is refused if the pool's Hyperliquid account couldn't margin the net position.
 contract CloakPerps is MarginTree, IHyperCoreReceiver {
     uint256 internal constant FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
     /// @notice A forced close (a fired cell) accepts up to this much slippage from the mark.
@@ -76,6 +79,13 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         int128 fShort;
         int128 fundingSeen;
         uint64 seq; // batches sent
+        // the backup fund rule
+        uint64 bandWidth; // usd6: a band of stops, about the market's worst 5-second move wide
+        uint16 gapLossBps; // what a worst-placed position can lose beyond its deposit: worst 5-second move - G
+        // what the pool's Hyperliquid account holds for this market, in lots (long above zero)
+        int64 netLots; // the book's positions
+        int64 pendingNet; // orders waiting for a batch
+        int64 strayLots; // the house's: filled for orders that couldn't take it (a partial fill), sold back next batch
     }
 
     struct Position {
@@ -94,6 +104,7 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         int128 fundingOpen;
         int128 fundingClose;
         bytes32 cell;
+        int64 band; // the stop band it counts in
     }
 
     struct Cell {
@@ -120,6 +131,10 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         bool active;
         bool isBuy;
         uint64 sent;
+        uint64 buys;
+        uint64 sells;
+        uint64 mark;
+        int64 house; // the house's part: sells back its stray (signed: above zero buys)
     }
 
     IERC20 public immutable usdc;
@@ -132,12 +147,17 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
 
     /// @notice The backup fund, usd6. It takes every fee and pays every deficit. Below zero, no market opens.
     int256 public fund;
+    /// @notice The float rule: the pool's Hyperliquid account must hold this share of the net positions' value, bps.
+    uint16 public floatBps = 2000;
 
+    uint8[] public marketIds;
     mapping(uint8 => Market) public markets;
     mapping(uint256 => Position) public positions;
     mapping(bytes32 => Cell) public cells;
     mapping(bytes32 => mapping(uint32 => Fire)) public fires;
     mapping(uint256 => bool) public nullified;
+    /// @notice Lots of stops per (market, side, band).
+    mapping(bytes32 => uint64) public bands;
     mapping(uint8 => Batch) internal collecting;
     mapping(uint8 => Batch) internal flying;
 
@@ -150,8 +170,9 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
     event Closed(uint256 indexed commit, uint64 exitPx);
     event CellFired(bytes32 indexed cell, uint32 epoch, bool byStop, uint64 lots);
     event FireSettled(bytes32 indexed cell, uint32 epoch, uint64 px);
+    event FireRetried(bytes32 indexed cell, uint32 epoch);
     event BatchSent(uint8 indexed market, uint64 cloid, bool isBuy, uint64 lots, uint64 limitPx);
-    event BatchSettled(uint8 indexed market, uint64 cloid, uint64 px, bool filled);
+    event BatchSettled(uint8 indexed market, uint64 cloid, uint64 px, uint64 filled, int64 stray);
     event Claimed(uint256 indexed commit, uint256 newLeaf, uint256 gain, uint256 loss, uint256 deficit);
     event Spent(uint256 indexed nullifier, address to, uint256 amount);
     /// @notice A new note's details (amount or deposit, salt), encrypted to its owner, so any device can find its notes
@@ -167,6 +188,9 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
     error TooLarge();
     error NotReached();
     error InFlight();
+    error FundShort();
+    error FloatShort();
+    error BadParams();
 
     constructor(IERC20 usdc_, IHyperCore core_, IOpenVerifier o, IOwnVerifier w, IClaimVerifier c, ISpendVerifier s) {
         usdc = usdc_;
@@ -184,20 +208,34 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
 
     function listMarket(uint8 id, Market calldata m) external {
         if (msg.sender != owner) revert Unauthorized();
-        require(m.maxLev >= 1 && m.maxLev <= 10, "10x at most at launch");
-        require(m.K > 0 && m.bucketWidth > 0 && m.maxLossBps <= 8000 && m.gapBps < 10_000, "bad params");
+        // 10x at most at launch, whatever the market.
+        if (m.maxLev < 1 || m.maxLev > 10 || m.K == 0 || m.bucketWidth == 0 || m.bandWidth < m.bucketWidth || m.maxLossBps > 8000 || m.gapBps >= 10_000) revert BadParams();
         Market storage s = markets[id];
         bool relist = s.listed;
-        (int128 fl, int128 fs, int128 seen, uint64 open_, uint64 seq) =
-            relist ? (s.fLong, s.fShort, s.fundingSeen, s.openLots, s.seq) : (int128(0), int128(0), core.cumulativeFunding(m.asset), uint64(0), uint64(0));
+        if (!relist) marketIds.push(id);
+        // What the pool has learnt stays; only the parameters change.
+        Market memory keep = s;
         markets[id] = m;
-        (s.listed, s.fLong, s.fShort, s.fundingSeen, s.openLots, s.seq) = (true, fl, fs, seen, open_, seq);
+        s.listed = true;
+        if (relist) {
+            (s.openLots, s.fLong, s.fShort, s.fundingSeen, s.seq) = (keep.openLots, keep.fLong, keep.fShort, keep.fundingSeen, keep.seq);
+            (s.netLots, s.pendingNet, s.strayLots) = (keep.netLots, keep.pendingNet, keep.strayLots);
+        } else {
+            (s.openLots, s.fLong, s.fShort, s.fundingSeen, s.seq) = (0, 0, 0, core.cumulativeFunding(m.asset), 0);
+            (s.netLots, s.pendingNet, s.strayLots) = (0, 0, 0);
+        }
         emit MarketListed(id, m.asset);
     }
 
     function setCloseOnly(uint8 id, bool on) external {
         if (msg.sender != owner) revert Unauthorized();
         markets[id].closeOnly = on;
+    }
+
+    function setFloatBps(uint16 bps) external {
+        if (msg.sender != owner) revert Unauthorized();
+        if (bps < 500) revert BadParams();
+        floatBps = bps;
     }
 
     /// @notice Anyone may add to the backup fund.
@@ -212,7 +250,7 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
 
     /// @notice USDC in, as a margin note for `ownerPk`. The deposit (amount, depositor) is public, as any deposit is.
     function deposit(uint256 amount, uint256 ownerPk, uint256 salt, bytes calldata memo) external returns (uint256 leaf) {
-        require(amount > 0 && amount < 2 ** 48 && ownerPk < FIELD && salt < FIELD, "bad deposit");
+        if (amount == 0 || amount >= 2 ** 48 || ownerPk >= FIELD || salt >= FIELD) revert BadParams();
         require(usdc.transferFrom(msg.sender, address(this), amount));
         leaf = PoseidonT5.hash([uint256(1), amount, ownerPk, salt]);
         _insert(leaf);
@@ -285,6 +323,11 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         pos.tpPx = o.tpPx;
         pos.openFee = fee;
         m.openLots += o.lots;
+        m.pendingNet += o.long ? int64(o.lots) : -int64(o.lots);
+        pos.band = int64(uint64(o.stopPx / m.bandWidth));
+        _addToBand(o.market, o.long, pos.band, o.lots);
+        _checkFund(o.market, o.long, pos.band);
+        _checkFloat();
         collecting[o.market].opens.push(o.positionCommit);
         emit OpenRequested(o.positionCommit, o.market, o.long, o.lots, o.limitPx, o.stopPx, o.tpPx);
     }
@@ -339,6 +382,56 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
     }
 
     // ------------------------------------------------------------------------------------------------------------
+    // The guards: the backup fund rule and the float rule
+    // ------------------------------------------------------------------------------------------------------------
+
+    function _bandKey(uint8 id, bool long, int64 band) internal pure returns (bytes32) {
+        return keccak256(abi.encode(id, long, band));
+    }
+
+    function _addToBand(uint8 id, bool long, int64 band, uint64 lots) internal {
+        bands[_bandKey(id, long, band)] += lots;
+    }
+
+    function _removeFromBand(uint8 id, bool long, int64 band, uint64 lots) internal {
+        bytes32 k = _bandKey(id, long, band);
+        uint64 have = bands[k];
+        bands[k] = have > lots ? have - lots : 0;
+    }
+
+    /// @notice What a gap through `band` and a neighbour could cost the fund, usd6: the bigger pair of neighbouring
+    ///         bands, at the mark, times what a worst-placed position loses beyond its deposit.
+    function gapExposure(uint8 id, bool long, int64 band) public view returns (uint256) {
+        Market storage m = markets[id];
+        if (m.gapLossBps == 0) return 0;
+        uint256 here = bands[_bandKey(id, long, band)];
+        uint256 below = bands[_bandKey(id, long, band - 1)];
+        uint256 above = bands[_bandKey(id, long, band + 1)];
+        uint256 lots = here + (below > above ? below : above);
+        return lots * core.markPx(m.asset) / m.K * m.gapLossBps / 10_000;
+    }
+
+    function _checkFund(uint8 id, bool long, int64 band) internal view {
+        if (int256(gapExposure(id, long, band)) > fund) revert FundShort();
+    }
+
+    /// @notice What the pool's Hyperliquid account must hold for the book as it stands (positions, orders waiting,
+    ///         and the house's), usd6.
+    function floatNeeded() public view returns (uint256 need) {
+        for (uint256 i; i < marketIds.length; i++) {
+            Market storage m = markets[marketIds[i]];
+            int256 net = int256(m.netLots) + m.pendingNet + m.strayLots;
+            uint256 abs = uint256(net < 0 ? -net : net);
+            if (abs == 0) continue;
+            need += abs * core.markPx(m.asset) / m.K * floatBps / 10_000;
+        }
+    }
+
+    function _checkFloat() internal view {
+        if (floatNeeded() > core.accountValue()) revert FloatShort();
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
     // Batches
     // ------------------------------------------------------------------------------------------------------------
 
@@ -377,22 +470,29 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
             if (p.long) { sells += p.lots; if (p.exitLimit > sellLimit) sellLimit = p.exitLimit; }
             else { buys += p.lots; if (p.exitLimit < buyLimit) buyLimit = p.exitLimit; }
         }
-        bool forced = c.fireCells.length > 0;
         for (uint256 i; i < c.fireCells.length; i++) {
-            Cell storage cell = cells[c.fireCells[i]];
             b.fireCells.push(c.fireCells[i]);
             b.fireEpochs.push(c.fireEpochs[i]);
             uint64 lots = fires[c.fireCells[i]][c.fireEpochs[i]].lots;
-            if (cell.long) sells += lots; else buys += lots;
+            if (cells[c.fireCells[i]].long) sells += lots; else buys += lots;
         }
+        // The house sells back what a partial fill left it.
+        if (m.strayLots != 0) {
+            b.house = -m.strayLots;
+            if (b.house > 0) buys += uint64(b.house); else sells += uint64(-b.house);
+        }
+        bool forced = c.fireCells.length > 0 || b.house != 0;
         delete collecting[id];
-        if (b.opens.length + b.closes.length + b.fireCells.length == 0) return;
+        if (b.opens.length + b.closes.length + b.fireCells.length == 0 && b.house == 0) return;
 
         b.active = true;
+        b.mark = mark;
+        b.buys = uint64(buys);
+        b.sells = uint64(sells);
         uint64 cloid = (uint64(id) << 56) | ++m.seq;
         if (buys == sells) {
             emit BatchSent(id, cloid, true, 0, mark);
-            _settle(id, mark, true);
+            _settle(id, mark, 0);
             return;
         }
         b.isBuy = buys > sells;
@@ -401,7 +501,6 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         if (b.isBuy) {
             uint64 cap = uint64(uint256(mark) * (10_000 + FORCED_SLIP_BPS) / 10_000);
             limit = forced ? (buyLimit < cap ? buyLimit : cap) : buyLimit;
-            if (forced && buyLimit == type(uint64).max) limit = cap;
         } else {
             uint64 floor_ = uint64(uint256(mark) * (10_000 - FORCED_SLIP_BPS) / 10_000);
             limit = forced ? (sellLimit > floor_ ? sellLimit : floor_) : sellLimit;
@@ -410,68 +509,128 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
         core.placeOrder(m.asset, b.isBuy, b.sent, limit, cloid);
     }
 
-    /// @notice Hyperliquid's fill of a batch (ElysiumCoreWriter's callback).
+    /// @notice Hyperliquid's fill of a batch (ElysiumCoreWriter's callback): `filledLots` of the order sent, at
+    ///         `avgPx`. Anything from nothing to all of it.
     function onFill(uint64 cloid, uint64 filledLots, uint64 avgPx) external {
         if (msg.sender != address(core)) revert Unauthorized();
         uint8 id = uint8(cloid >> 56);
         Batch storage b = flying[id];
         if (!b.active || (cloid & ((1 << 56) - 1)) != markets[id].seq) revert BadState();
-        // v0 takes a batch whole or not at all; a partial fill fails the batch (partial fills: not yet).
-        _settle(id, avgPx, filledLots == b.sent);
+        if (filledLots > b.sent) filledLots = b.sent;
+        _settle(id, filledLots > 0 ? avgPx : b.mark, filledLots);
     }
 
-    function _settle(uint8 id, uint64 px, bool filled) internal {
+    /// @dev Settles a batch of which `filled` lots of the net order filled, at `px`. Every order on the side that
+    ///      didn't need Hyperliquid fills whole (it crosses inside the pool). On the net side, room is what crossed
+    ///      plus what filled; it goes to whole orders in turn (forced closes, then closes, then opens, then the
+    ///      house). What doesn't fit is taken back: opens cancelled (their deposit and fee refunded), closes reopened,
+    ///      fires tried again. Room left over is the house's (a stray, sold back next batch).
+    function _settle(uint8 id, uint64 px, uint64 filled) internal {
         Market storage m = markets[id];
         Batch storage b = flying[id];
-        if (!filled) {
-            for (uint256 i; i < b.opens.length; i++) _cancelOpen(b.opens[i], positions[b.opens[i]]);
-            for (uint256 i; i < b.closes.length; i++) _reopen(b.closes[i], positions[b.closes[i]]);
-            Batch storage c = collecting[id];
-            for (uint256 i; i < b.fireCells.length; i++) {
-                c.fireCells.push(b.fireCells[i]);
-                c.fireEpochs.push(b.fireEpochs[i]);
+        // room per side: [buy, sell]
+        uint64 roomBuy = b.sent == 0 || !b.isBuy ? b.buys : b.sells + filled;
+        uint64 roomSell = b.sent == 0 || b.isBuy ? b.sells : b.buys + filled;
+
+        for (uint256 i; i < b.fireCells.length; i++) {
+            bytes32 key = b.fireCells[i];
+            Fire storage f = fires[key][b.fireEpochs[i]];
+            bool buy = !cells[key].long;
+            if (!_take(buy, f.lots, roomBuy, roomSell)) {
+                collecting[id].fireCells.push(key);
+                collecting[id].fireEpochs.push(b.fireEpochs[i]);
+                emit FireRetried(key, b.fireEpochs[i]);
+                continue;
             }
-            emit BatchSettled(id, (uint64(id) << 56) | m.seq, px, false);
-            delete flying[id];
-            return;
+            if (buy) roomBuy -= f.lots; else roomSell -= f.lots;
+            f.settled = true;
+            f.px = px;
+            f.funding = buy ? m.fShort : m.fLong;
+            m.openLots -= f.lots;
+            m.netLots += buy ? int64(f.lots) : -int64(f.lots);
+            Cell storage cell = cells[key];
+            _removeFromBand(id, cell.long, _bandOfCell(m, cell), f.lots);
+            emit FireSettled(key, b.fireEpochs[i], px);
+        }
+        for (uint256 i; i < b.closes.length; i++) {
+            Position storage p = positions[b.closes[i]];
+            bool buy = !p.long;
+            if (!_take(buy, p.lots, roomBuy, roomSell)) {
+                _reopen(b.closes[i], p);
+                continue;
+            }
+            if (buy) roomBuy -= p.lots; else roomSell -= p.lots;
+            p.state = CLOSED;
+            p.exitPx = px;
+            p.fundingClose = p.long ? m.fLong : m.fShort;
+            m.openLots -= p.lots;
+            m.netLots += buy ? int64(p.lots) : -int64(p.lots);
+            _removeFromBand(id, p.long, p.band, p.lots);
+            emit Closed(b.closes[i], px);
         }
         for (uint256 i; i < b.opens.length; i++) {
             uint256 commit = b.opens[i];
             Position storage p = positions[commit];
+            bool buy = p.long;
+            if (!_take(buy, p.lots, roomBuy, roomSell)) {
+                _cancelOpen(commit, p);
+                continue;
+            }
+            if (buy) roomBuy -= p.lots; else roomSell -= p.lots;
             p.state = OPEN;
             p.entryPx = px;
             p.fundingOpen = p.long ? m.fLong : m.fShort;
+            m.pendingNet -= buy ? int64(p.lots) : -int64(p.lots);
+            m.netLots += buy ? int64(p.lots) : -int64(p.lots);
             bytes32 key = _cellOf(id, p);
             Cell storage cell = cells[key];
             cell.lots += p.lots;
             p.cell = key;
             p.epoch = cell.epoch;
+            // The position now counts in its cell's band (its stop shifted by funding), not its stop's.
+            int64 cb = _bandOfCell(m, cell);
+            if (cb != p.band) {
+                _removeFromBand(id, p.long, p.band, p.lots);
+                _addToBand(id, p.long, cb, p.lots);
+                p.band = cb;
+            }
             fund += int256(uint256(p.openFee));
             emit Opened(commit, key, p.epoch, px);
         }
-        for (uint256 i; i < b.closes.length; i++) {
-            Position storage p = positions[b.closes[i]];
-            p.state = CLOSED;
-            p.exitPx = px;
-            p.fundingClose = p.long ? m.fLong : m.fShort;
-            m.openLots -= p.lots;
-            emit Closed(b.closes[i], px);
+        // The house's own order, then whatever room is left: both are the house's.
+        if (b.house > 0) {
+            uint64 h = uint64(b.house) < roomBuy ? uint64(b.house) : roomBuy;
+            roomBuy -= h;
+            m.strayLots += int64(h);
+        } else if (b.house < 0) {
+            uint64 h = uint64(-b.house) < roomSell ? uint64(-b.house) : roomSell;
+            roomSell -= h;
+            m.strayLots -= int64(h);
         }
-        for (uint256 i; i < b.fireCells.length; i++) {
-            Fire storage f = fires[b.fireCells[i]][b.fireEpochs[i]];
-            f.settled = true;
-            f.px = px;
-            f.funding = cells[b.fireCells[i]].long ? m.fLong : m.fShort;
-            m.openLots -= f.lots;
-            emit FireSettled(b.fireCells[i], b.fireEpochs[i], px);
+        // Left-over room on the net side was filled on Hyperliquid for orders that couldn't take it.
+        if (b.sent > 0) {
+            if (b.isBuy && roomBuy > roomSell) m.strayLots += int64(roomBuy - roomSell);
+            else if (!b.isBuy && roomSell > roomBuy) m.strayLots -= int64(roomSell - roomBuy);
         }
-        emit BatchSettled(id, (uint64(id) << 56) | m.seq, px, true);
+        emit BatchSettled(id, (uint64(id) << 56) | m.seq, px, filled, m.strayLots);
         delete flying[id];
     }
 
+    /// @dev Whether an order of `lots` on `buy`'s side fits the room left.
+    function _take(bool buy, uint64 lots, uint64 roomBuy, uint64 roomSell) internal pure returns (bool) {
+        return buy ? lots <= roomBuy : lots <= roomSell;
+    }
+
+    function _bandOfCell(Market storage m, Cell storage c) internal view returns (int64) {
+        return int64(_floorDiv(int256(c.stopCell) * int256(uint256(m.bucketWidth)), int256(uint256(m.bandWidth))));
+    }
+
     function _cancelOpen(uint256 commit, Position storage p) internal {
+        Market storage m = markets[p.market];
         p.state = CANCELLED;
-        markets[p.market].openLots -= p.lots;
+        m.openLots -= p.lots;
+        m.pendingNet -= p.long ? int64(p.lots) : -int64(p.lots);
+        _removeFromBand(p.market, p.long, p.band, p.lots);
         emit Cancelled(commit);
     }
 
@@ -519,9 +678,16 @@ contract CloakPerps is MarginTree, IHyperCoreReceiver {
     }
 
     /// @notice What a market's next batch holds, and whether one is in flight: what a keeper needs to know to flush.
+    ///         A house stray to sell back counts as an order.
     function pending(uint8 id) external view returns (uint256 opens, uint256 closes, uint256 fireCount, bool inFlight) {
         Batch storage c = collecting[id];
-        return (c.opens.length, c.closes.length, c.fireCells.length, flying[id].active);
+        uint256 fs = c.fireCells.length + (markets[id].strayLots != 0 ? 1 : 0);
+        return (c.opens.length, c.closes.length, fs, flying[id].active);
+    }
+
+    /// @notice The pool at a glance: the backup fund, the float rule, and Hyperliquid's view of its account.
+    function health() external view returns (int256 fund_, uint256 floatNeeded_, uint256 accountValue) {
+        return (fund, floatNeeded(), core.accountValue());
     }
 
     // ------------------------------------------------------------------------------------------------------------
