@@ -11,15 +11,16 @@
  *     that net, plus enough to absorb its losses for 24 hours, the time it takes to refill it from Elysium.
  *
  * Stops fill two ways, to bracket reality:
- *   fast: within seconds. At the stop (less 5 bps of slippage), or at the minute's open if the price was already past
- *         it.
+ *   5 s:  within 5 seconds of the price reaching the stop. On days whose 1-second candles are downloaded (every coin's
+ *         worst days, from the gap run), at the worst price in those 5 seconds; on other days at the stop, or at the
+ *         minute's open if it opened past it. Less 5 bps of slippage either way.
  *   slow: a full minute late. At the minute's worst price. Far harsher than a keeper that acts within seconds.
  *
  * Writes docs/SIM-POOL.md. Deterministic (seeded).
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { COINS, ROOT, funding, minuteCandles, type Coin } from "./data.ts";
+import { COINS, ROOT, cachedSecondCandles, day, funding, minuteCandles, type Candle, type Coin } from "./data.ts";
 import { MARKETS, checkOpen, maxLossShareAt, minDeposit, settle, storedLevel, effectiveStop, fee, type Side, type Position, type Market } from "../src/model/rules.ts";
 
 // The trader population. Scaled to a target open interest per coin; results are reported relative to it.
@@ -28,6 +29,7 @@ const MEAN_NOTIONAL = 5_000; // per position
 const MEAN_HOLD_MIN = 12 * 60;
 const LONG_SHARE = 0.65; // crowds lean long
 const FAST_SLIP = 0.0005;
+const FILL_DELAY_MS = 5_000; // a stop's order fills within 5 s of the price reaching it
 const HL_MARGIN_LEVERAGE = 10; // the float keeps the pool's account at 10x or less on its net
 const REFILL_MIN = 24 * 60;
 
@@ -39,7 +41,7 @@ const SCENARIOS: Scenario[] = [
   { name: "October 2025 (the Oct 10 crash)", from: "2025-10", until: "2025-10", coins: ["BTC", "ETH", "SOL", "HYPE"] },
 ];
 
-type Fill = "fast" | "slow";
+type Fill = "5 s" | "slow";
 
 interface Open extends Position { level: number; closeAt: number }
 
@@ -53,6 +55,8 @@ interface Result {
   worstDeficit: number;
   fees: number;
   fundNeeded: number;
+  worstDay: number;
+  secondDays: number;
   floatNeeded: number;
   traderPnl: number;
 }
@@ -93,10 +97,50 @@ function newPosition(m: Market, r: () => number, price: number, minute: number, 
   return { ...req, deposit, fundingAtOpen: f, level: storedLevel(side, stop, f), closeAt: minute + Math.max(1, Math.round(hold)) };
 }
 
+interface SecondsIndex {
+  days: number;
+  /**
+   * The worst price within 5 s after the first second of minute `minuteT` that reaches `stop`, or null if there is no
+   * 1-second data for that day, or no second of that minute reaches it.
+   */
+  worstAfterTouch(minuteT: number, side: Side, stop: number): number | null;
+}
+
+const noSeconds: SecondsIndex = { days: 0, worstAfterTouch: () => null };
+
+/** Every day of `candles` whose 1-second candles are already downloaded. */
+function secondsIndex(c: Coin, candles: Candle[]): SecondsIndex {
+  const byDay = new Map<string, Candle[]>();
+  for (const d of new Set(candles.map((k) => day(k.t)))) {
+    const cs = cachedSecondCandles(c, d);
+    if (cs?.length) byDay.set(d, cs);
+  }
+  return {
+    days: byDay.size,
+    worstAfterTouch(minuteT, side, stop) {
+      const cs = byDay.get(day(minuteT));
+      if (!cs) return null;
+      let lo = 0, hi = cs.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (cs[mid]!.t < minuteT) lo = mid + 1; else hi = mid; }
+      for (let i = lo; i < cs.length && cs[i]!.t < minuteT + 60_000; i++) {
+        const touched = side === 1 ? cs[i]!.l <= stop : cs[i]!.h >= stop;
+        if (!touched) continue;
+        let worst = side === 1 ? cs[i]!.l : cs[i]!.h;
+        for (let j = i + 1; j < cs.length && cs[j]!.t - cs[i]!.t <= FILL_DELAY_MS; j++) {
+          worst = side === 1 ? Math.min(worst, cs[j]!.l) : Math.max(worst, cs[j]!.h);
+        }
+        return worst;
+      }
+      return null;
+    },
+  };
+}
+
 async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Result> {
   const m = MARKETS[c.coin]!;
   const candles = await minuteCandles(c, s.from, s.until);
   const fund = await funding(c, s.from, s.until);
+  const seconds = mode === "slow" ? noSeconds : secondsIndex(c, candles);
   const r = rng(seed);
   const rate = TARGET_OI / (MEAN_NOTIONAL * MEAN_HOLD_MIN); // new positions per minute
   const open: Open[] = [];
@@ -109,6 +153,8 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
   const peaks: number[] = [];
   let floatNeeded = 0;
   let netSize = 0;
+  let curDay = "";
+  const dayDeficit = new Map<string, number>();
 
   const close = (p: Open, price: number) => {
     const st = settle(m, p, price, p.side === 1 ? fLong : fShort);
@@ -116,6 +162,7 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
     fundBal += st.fee - st.deficit;
     traderPnl += st.payout - p.deposit;
     if (st.deficit > 0) {
+      dayDeficit.set(curDay, (dayDeficit.get(curDay) ?? 0) + st.deficit);
       deficits++;
       deficitUsd += st.deficit;
       worstDeficit = Math.max(worstDeficit, st.deficit);
@@ -125,6 +172,7 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
 
   for (let i = 0; i < candles.length; i++) {
     const k = candles[i]!;
+    curDay = day(k.t);
     // Funding: each point charges longs (and pays shorts) rate x price per coin.
     while (fi < fund.length && fund[fi]!.t <= k.t) {
       const f = fund[fi++]!.rate * k.o;
@@ -142,7 +190,13 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
       if (hit) {
         let px: number;
         if (mode === "slow") px = p.side === 1 ? k.l : k.h;
-        else px = p.side === 1 ? Math.min(stop, k.o) * (1 - FAST_SLIP) : Math.max(stop, k.o) * (1 + FAST_SLIP);
+        else {
+          // At the stop (or the open, if the minute opened past it), unless 1-second data shows worse within 5 s.
+          px = p.side === 1 ? Math.min(stop, k.o) : Math.max(stop, k.o);
+          const w = seconds.worstAfterTouch(k.t, p.side, stop);
+          if (w !== null) px = p.side === 1 ? Math.min(px, w) : Math.max(px, w);
+          px *= 1 - p.side * FAST_SLIP;
+        }
         close(p, px);
         stopped++;
         open.splice(j, 1);
@@ -183,6 +237,8 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
     avgOi: oiSum / candles.length,
     opened, stopped, deficits, deficitUsd, worstDeficit, fees,
     fundNeeded: -fundMin,
+    worstDay: Math.max(0, ...dayDeficit.values()),
+    secondDays: seconds.days,
     floatNeeded,
     traderPnl,
   };
@@ -203,12 +259,14 @@ async function main() {
   out(`held about ${MEAN_HOLD_MIN / 60} hours unless stopped, ${LONG_SHARE * 100}% long. Leverage uniform up to the cap; stops`);
   out("between 30% and 100% of the farthest the rules allow. Fees 0.05% a side, all to the backup fund.");
   out();
-  out("**Fills:** *fast* is a stop filled within seconds (at the stop less 0.05%, or at the minute's open if the price");
-  out("was already past it). *slow* is a stop filled a whole minute late, at that minute's worst price. Reality, with a");
-  out("keeper acting within seconds, is between the two and much closer to *fast*.");
+  out("**Fills:** *5 s* is a stop filled within 5 seconds of the price reaching it: on days with 1-second data (each coin's");
+  out("worst days, from the gap run; counted in the table) at the worst price in those 5 seconds, on other days at the stop");
+  out("or the minute's open. *slow* is a stop filled a whole minute late, at that minute's worst price. Both less 0.05%.");
+  out("A keeper that acts within seconds is close to *5 s*; *slow* is a deliberately harsh bound.");
   out();
   out("**Backup fund needed:** the deepest the fund goes below zero, starting empty, after taking the fees and paying");
-  out("every deficit. **Float needed:** what the pool's Hyperliquid account must hold: margin at 10x on the net of");
+  out("every deficit. Over a long run the fees build up a cushion, so **worst day** also shows the deficits of the single");
+  out("worst day alone: the fund must hold at least that at any time. **Float needed:** what the pool's Hyperliquid account must hold: margin at 10x on the net of");
   out("everyone's positions, plus its worst fall within any 24 hours, the time a refill from Elysium takes.");
   out();
   out("All amounts are relative to the average open interest, so they scale: at $10M open, multiply by 10.");
@@ -218,17 +276,17 @@ async function main() {
     out();
     out(`## ${s.name}`);
     out();
-    out("| Coin | Fill | Positions | Stopped | With a deficit | Deficits, total | Worst single deficit | Fees to the fund | Fund needed | Float needed |");
-    out("|---|---|---|---|---|---|---|---|---|---|");
+    out("| Coin | Fill | Days with 1-s data | Positions | Stopped | With a deficit | Deficits, total | Worst day | Fees to the fund | Fund needed | Float needed |");
+    out("|---|---|---|---|---|---|---|---|---|---|---|");
     for (const id of s.coins) {
       const c = COINS.find((x) => x.coin === id)!;
-      for (const mode of ["fast", "slow"] as Fill[]) {
+      for (const mode of ["5 s", "slow"] as Fill[]) {
         const res = await run(c, s, mode, seed);
         const oi = res.avgOi;
-        out(`| ${id} | ${mode} | ${res.opened.toLocaleString("en-US")} | ${pctOf(res.stopped, res.opened)} | ${res.deficits} | ${pctOf(res.deficitUsd, oi)} | ${pctOf(res.worstDeficit, oi)} | ${pctOf(res.fees, oi)} | **${pctOf(res.fundNeeded, oi)}** | **${pctOf(res.floatNeeded, oi)}** |`);
+        out(`| ${id} | ${mode} | ${mode === "slow" ? "–" : res.secondDays} | ${res.opened.toLocaleString("en-US")} | ${pctOf(res.stopped, res.opened)} | ${res.deficits} | ${pctOf(res.deficitUsd, oi)} | ${pctOf(res.worstDay, oi)} | ${pctOf(res.fees, oi)} | **${pctOf(res.fundNeeded, oi)}** | **${pctOf(res.floatNeeded, oi)}** |`);
         process.stdout.write(`${s.name} ${id} ${mode} done\n`);
       }
-      seed++; // the same traders for fast and slow, new ones per coin
+      seed++; // the same traders for both fills, new ones per coin
     }
   }
   const file = join(ROOT, "docs", "SIM-POOL.md");

@@ -133,6 +133,15 @@ export async function secondCandles(c: Coin, date: string): Promise<Candle[] | n
   return secondsFromTrades(file);
 }
 
+/** 1-second candles for one day only if they're already downloaded (the gap run fetches each coin's worst days). */
+export function cachedSecondCandles(c: Coin, date: string): Candle[] | null {
+  const file = c.spot
+    ? join(DATA, "raw", "spot-1s", c.symbol, `${c.symbol}-1s-${date}.zip`)
+    : join(DATA, "raw", "um-aggTrades", c.symbol, `${c.symbol}-aggTrades-${date}.zip`);
+  if (!existsSync(file)) return null;
+  return c.spot ? readKlines(file) : secondsFromTrades(file);
+}
+
 export interface FundingPoint {
   t: number; // ms
   rate: number; // per interval, as a share of notional; above zero, longs pay shorts
