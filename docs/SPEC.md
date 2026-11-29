@@ -219,13 +219,112 @@ reports a price; the sequencer attests it.
 2. **Reference model**: the rules above as plain code, the source of truth for the circuits.
 3. **Circuits + contracts on Elysium testnet**: notes, stop book, backup fund, against a stand-in for Hyperliquid.
 4. **Hyperliquid**: when the precompiles (or their testnet) are available.
-5. **Audit** of the circuits and contracts, then mainnet with low caps.
+5. **Hidden stops** (section 12), after the contract split.
+6. **Audit** of the circuits and contracts, then mainnet with low caps.
 
 ## 11. What stays public, stated plainly
 
-- Each position's market, side, size in lots, entry, stop bucket and take-profit bucket (if on the book), as an anonymous
+- Each position's market, side, size in lots, entry, stop bucket and take-profit bucket (if on the book; after section
+  12, only a coarse band), as an anonymous
   one-off entry.
 - The stop book and the take-profit book (sizes per price bucket) and the account's total position on Hyperliquid.
 - That margin came from Gloam's vault.
 
 What doesn't: who holds anything, how much they deposited, and which positions belong together.
+
+## 12. Hidden stops (planned, not built)
+
+Today each position's stop and take-profit sit on a public board, so anyone can fire them, but anyone can also see
+them. A public stop with a public size gives away a lower bound on the deposit, and a trader's habitual stop and
+take-profit can link their positions. This section hides them from the public without slowing closes and without
+weakening isolation.
+
+### The locked box
+
+- At open, the trader's device encrypts `(stop, take-profit, salt)` and posts it with the order. It's encrypted
+  separately to each keeper's key, so any keeper can read it and a lost key blocks nothing. It lives on chain, so a
+  keeper that restarts rebuilds the whole stop book from the chain alone.
+- The order carries `stopCommit = Poseidon(stop, tp, salt)` instead of the plain stop.
+- The `open` proof checks the safety rules (leverage cap, loss at the stop, gap allowance, safety deposit) against the
+  hidden stop and proves the commitment matches. Isolation holds exactly as before.
+- No 2-of-3 threshold key for now. Running keepers hold the decrypted stops in memory anyway, as an exchange's
+  matching engine does, so a hacked keeper leaks them either way; what a threshold would add is availability, and
+  separate encryption to each keeper gives that without a key-splitting setup. Revisit if independent operators run
+  keepers.
+
+### Firing is a reveal, not a proof
+
+- When the mark crosses a stop, a keeper sends `(stop, tp, salt)`. The contract recomputes the commitment and checks
+  the mark is past the level: one hash per position, no proving, as fast as firing a public cell today.
+- Many fires go in one transaction and net into the next batch.
+- The commitment stops a keeper firing a position at a level the trader didn't set.
+- Take-profits: the owner fires their own (they want to), and keepers can too.
+
+### The band, and its edge
+
+- The `open` proof also outputs a band: a public price range the stop lies in, about 1–2% wide for BTC and ETH, wider
+  for HYPE (capped at 5x). Example: stop $91,000, band $90,000–$92,000. The public sees "a stop somewhere in
+  $90k–$92k", which isn't enough to hunt a level.
+- The contract caps total size per band (the backup fund rule already counts stops in bands), so a stack of stops
+  firing at once can't gap Hyperliquid past the safety deposits.
+- **While the price is inside the band, only keepers fire**, at the exact stop. Nobody else can touch the position.
+- **Once the price is past the band's far edge** (below $90,000 for that long), the stop has certainly been crossed,
+  so **anyone** can fire the position at the market price. No secret is needed: the band is public. This is the
+  safety net for the day our keepers fail: backup keepers run our code, so one bad update can take them all down
+  together.
+- Whoever fires past the edge gets a small reward from the position, as liquidation bots are paid on lending apps, so
+  bots watch. Keepers normally fire first anyway.
+
+| | The stop fires at |
+| --- | --- |
+| Keepers working (normal) | the exact stop, $91,000 |
+| Keepers down, with the edge rule | about $90,000, a bit late |
+| Keepers down, no edge rule | nothing fires until a keeper is back: $88k, $85k, $80k… |
+
+### Who pays for a late stop
+
+The trader, from their own deposit: never us, never other traders. At open, the safety deposit is checked against
+the loss at the band's **edge**, not at the stop.
+
+Example: BTC $100,000; deposit $1,000; 0.1 BTC long (10x), so every $1,000 BTC falls costs $100. Stop $91,000, band
+$90k–$92k. Loss at the stop is $900; loss at the edge is $1,000; the deposit covers it, so the open is allowed. If it
+didn't, the page offers three ways: deposit a bit more, a slightly smaller position, or a stop a bit closer. (The
+existing gap allowance comes on top; left out here for simple numbers.)
+
+- Normal day: the stop fires at $91,000, the loss is $900, and the other $100 comes back at claim.
+- Bad day: keepers are down and it fires at about $90,000; the loss is about $1,000, the deposit and nothing more.
+
+Nothing is subtracted and there's no fee: the extra is a security deposit only lost if our keepers fail. The page
+already picks the stop automatically; with bands it picks it about 1% closer for BTC. The cost of the band is that its
+width comes out of the room before the deposit runs out, which is why bands stay narrow.
+
+Every exchange works this way: a stop is a trigger, not a guaranteed price, and fills worse when the price jumps past
+it. Ours has a guaranteed limit: never past the band's edge. The tester guide says so plainly.
+
+*Later (mainnet):* when a stop is fired past the edge, meaning our keepers missed it, the backup fund refunds the
+trader the difference between their stop and the fill. That keeps our word on the stop even when our tech fails, at
+a small cost to the fund on rare days. Decide once we see how often keepers miss.
+
+### Keepers and speed
+
+- Run two or three keepers, on different servers and providers. They fire every stop at its exact price day to day.
+- Forced closes don't wait for the next batch: a partial fill on fires is resent at once at a wider limit rather than
+  queued.
+- Until ElysiumCoreWriter ships, the keeper's price feed is the bottleneck: feed the mark fast and fire on it at once.
+
+### What we can then claim
+
+Nobody public sees who traded, how much they put in, how leveraged they are, or where their stop is, and one trader's
+loss never reaches another's, even if every keeper we run goes down. Our keepers see exact stops, as an exchange does,
+and could in principle trade ahead of them; we say so rather than claim "fully private". The band still shows
+clusters of stops; for BTC and ETH the pool is small next to Hyperliquid's liquidity, so hunting them is expensive.
+Each order's size and direction stay public (the batch needs them), and so does each stop's band (the risk caps need
+it).
+
+### Costs and order of work
+
+- Keepers see the exact stops. One on-chain hash per fired position. A slightly bigger `open` proof: a little slower to
+  open, no slower to close. New proving keys and verifiers.
+- Order: launch testnet as it is (public stops) → split the contract (about 150 bytes of room left) → build hidden
+  stops: the commitment, band and encrypted memo in `open`, reveal-to-fire, the band-edge backstop with its reward,
+  and immediate resend on fires.
