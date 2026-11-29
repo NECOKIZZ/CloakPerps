@@ -5,7 +5,7 @@ import type { Deployment } from "../../src/deploy/types";
 import { minDeposit, feeOf, type MarketParams } from "../../src/sdk/rules";
 import { STATE, type Position, type Trader } from "../../src/sdk/trader";
 import type { Order } from "../../src/sdk/notes";
-import { allCtx, useMarket, type Ctx } from "./hl";
+import { allCtx, setNetwork, NETWORK, useMarket, type Ctx } from "./hl";
 import { connectWallet, loadDeployment, publicClient } from "./chain";
 import { ABIS, openAccount } from "./account";
 import { Chart, type Line } from "./Chart";
@@ -57,8 +57,8 @@ function useAccount(dep: Deployment | null) {
     try {
       await f();
     } catch (e) {
-      const m = (e as { shortMessage?: string; message?: string }).shortMessage ?? (e as Error).message ?? String(e);
-      setError(m.split("\n")[0]!);
+      const m = String((e as { shortMessage?: string; message?: string }).shortMessage ?? (e as Error).message ?? e);
+      setError(friendly(m));
     } finally {
       setBusy("");
       setTick((t) => t + 1);
@@ -104,12 +104,36 @@ function useAccount(dep: Deployment | null) {
 
 type Account = ReturnType<typeof useAccount>;
 
+/** The contract's refusals, in words. */
+function friendly(m: string): string {
+  const all = m;
+  if (/FloatShort/.test(all)) return "The pool's float on Hyperliquid is fully used right now, so it can't take this position. Try a smaller size, or later.";
+  if (/FundShort/.test(all)) return "The backup fund can't cover more stops near this price right now. Try a different stop, a smaller size, or later.";
+  if (/TooLarge/.test(all)) return "Above the size cap for one position, or for this market right now.";
+  if (/MarketClosed/.test(all)) return "This market is taking closes only right now.";
+  if (/Stale/.test(all)) return "Prices from Hyperliquid are late. Try again in a moment.";
+  if (/User rejected|denied/i.test(all)) return "Cancelled in your wallet.";
+  if (/too many requests/i.test(all)) return "Too many requests to the relay: wait a minute.";
+  return m.split("\n")[0]!;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 
 export function App() {
   const [dep, setDep] = useState<Deployment | null | undefined>(undefined);
-  useEffect(() => { loadDeployment().then(setDep); }, []);
-  const acct = useAccount(dep ?? null);
+  useEffect(() => {
+    loadDeployment().then((d) => {
+      // Read the Hyperliquid the pool trades on: its prices are the ones fills happen at.
+      setNetwork(d?.hyperliquid ?? "mainnet");
+      setDep(d);
+    });
+  }, []);
+  if (dep === undefined) return <div className="empty" style={{ padding: 40 }}>Loading…</div>;
+  return <TradePage dep={dep} />;
+}
+
+function TradePage({ dep }: { dep: Deployment | null }) {
+  const acct = useAccount(dep);
   const [mi, setMi] = useState(0);
   const market = MARKETS[mi]!;
   const { ctx, book, trades } = useMarket(market.coin);
@@ -135,9 +159,11 @@ export function App() {
         <section className="panel chart"><Chart coin={market.coin} lines={lines} /></section>
         <section className="panel book"><Book book={book} trades={trades} coin={market.coin} /></section>
         <aside className="panel form"><OrderForm market={market} ctx={ctx} acct={acct} dep={dep} /></aside>
-        <section className="panel bottom"><Bottom acct={acct} marks={marks} /></section>
+        <section className="panel bottom"><Bottom acct={acct} marks={marks} dep={dep} /></section>
         <footer className="foot">
-          Cloaked Perps, by <a href="https://oncloak.xyz">Cloak</a>. Testnet: trades fill on paper Hyperliquid at Hyperliquid's real prices, with test USDC. Market data from Hyperliquid's public API.
+          Cloaked Perps, by <a href="https://oncloak.xyz">Cloak</a>. Testnet: {dep?.coreKind === "keeper"
+            ? `the pool's orders fill on Hyperliquid ${dep.hyperliquid}'s real book, with test USDC.`
+            : "trades fill on paper Hyperliquid at Hyperliquid's real prices, with test USDC."} Market data from Hyperliquid's public API.
           Not affiliated with Hyperliquid. Open source: <a href="https://github.com/NECOKIZZ/CloakPerps">read the code</a>.
         </footer>
       </main>
@@ -433,6 +459,9 @@ function MoneyModal({ kind, acct, dep, onClose }: { kind: "deposit" | "withdraw"
           </div>
         </div>
         {kind === "deposit" && (
+          <p className="muted" style={{ fontSize: 12.5 }}>Minting and depositing need a little Elysium testnet HYPE for gas: <a href="https://elysium.kinetiq.xyz/testnet-faucet" target="_blank" rel="noreferrer">get some from the faucet</a>.</p>
+        )}
+        {kind === "deposit" && (
           <button className="btn small" style={{ justifySelf: "start" }} disabled={!!acct.busy} onClick={() => acct.run("Minting 10,000 test USDC…", () => t.mintTestUsdc(10_000_000_000n))}>Get 10,000 test USDC</button>
         )}
         <button className="btn primary big" disabled={!!acct.busy || v <= 0n || (kind === "withdraw" && v > (acct.balance ?? 0n))}
@@ -451,8 +480,8 @@ function MoneyModal({ kind, acct, dep, onClose }: { kind: "deposit" | "withdraw"
 // ---------------------------------------------------------------------------------------------------------------
 // positions and the balance, along the bottom
 
-function Bottom({ acct, marks }: { acct: Account; marks: Record<string, Ctx> }) {
-  const [tab, setTab] = useState<"positions" | "balance">("positions");
+function Bottom({ acct, marks, dep }: { acct: Account; marks: Record<string, Ctx>; dep: Deployment | null }) {
+  const [tab, setTab] = useState<"positions" | "balance" | "pool">("positions");
   const rows = acct.rows;
   const statusOf = (r: Row) => r.state === STATE.PENDING_OPEN ? "Opening in the next batch" : r.state === STATE.PENDING_CLOSE ? "Closing in the next batch"
     : r.state === STATE.CANCELLED ? "Not filled: claim your deposit back" : r.state === STATE.CLOSED ? "Closed" : r.claimable ? "Closed by your stop or take-profit" : "Open";
@@ -462,9 +491,10 @@ function Bottom({ acct, marks }: { acct: Account; marks: Record<string, Ctx> }) 
         <div className="tabs">
           <button className={tab === "positions" ? "on" : ""} onClick={() => setTab("positions")}>Positions{rows.length ? ` (${rows.length})` : ""}</button>
           <button className={tab === "balance" ? "on" : ""} onClick={() => setTab("balance")}>Private balance</button>
+          <button className={tab === "pool" ? "on" : ""} onClick={() => setTab("pool")}>Pool</button>
         </div>
       </div>
-      {tab === "positions" ? (
+      {tab === "pool" ? <PoolHealth dep={dep} /> : tab === "positions" ? (
         !acct.trader ? <div className="empty">Go private to see your positions. They're found again from the chain on any device you sign in on.</div>
         : rows.length === 0 ? <div className="empty">No open positions yet.</div>
         : (
@@ -512,5 +542,39 @@ function Bottom({ acct, marks }: { acct: Account; marks: Record<string, Ctx> }) 
         </div>
       )}
     </>
+  );
+}
+
+/** The pool's health, for anyone to check: the backup fund, and the float on Hyperliquid against what it must hold. */
+function PoolHealth({ dep }: { dep: Deployment | null }) {
+  const [h, setH] = useState<{ fund: number; need: number; value: number } | null>(null);
+  useEffect(() => {
+    if (!dep) return;
+    let on = true;
+    const load = () => publicClient.readContract({ address: dep.pool, abi: ABIS.pool, functionName: "health" } as never)
+      .then((r) => { const [f, n, v] = r as readonly [bigint, bigint, bigint]; if (on) setH({ fund: usd6(f), need: usd6(n), value: usd6(v) }); })
+      .catch(() => {});
+    load();
+    const id = setInterval(load, 10_000);
+    return () => { on = false; clearInterval(id); };
+  }, [dep]);
+  if (!dep) return <div className="empty">The pool isn't deployed yet.</div>;
+  const used = h && h.value > 0 ? Math.min(1, h.need / h.value) : 0;
+  const hlUrl = dep.hlAccount ? `https://app.hyperliquid${dep.hyperliquid === "testnet" ? "-testnet" : ""}.xyz/explorer/address/${dep.hlAccount}` : null;
+  return (
+    <div className="empty" style={{ display: "grid", gap: 10, maxWidth: 640 }}>
+      <div className="summary">
+        <div className="kv"><span>Backup fund (pays any gap a deposit can't)</span><span>{h ? money(h.fund) : "–"}</span></div>
+        <div className="kv"><span>Float on Hyperliquid {NETWORK} (the pool account's value)</span><span>{h ? money(h.value) : "–"}</span></div>
+        <div className="kv"><span>Float needed for every open position</span><span>{h ? money(h.need) : "–"}</span></div>
+        <div className="kv total"><span>Float used</span><span>{h ? `${(used * 100).toFixed(1)}%` : "–"}</span></div>
+      </div>
+      <span>
+        {dep.coreKind === "keeper"
+          ? <>Every batch's net order goes to the pool's own account on Hyperliquid {NETWORK}{hlUrl && <> (<a href={hlUrl} target="_blank" rel="noreferrer">see it on Hyperliquid's explorer</a>)</>}. Only the net shows there: one account, every trader inside it.</>
+          : <>Paper Hyperliquid: fills at Hyperliquid's real prices, no real orders.</>}
+      </span>
+      <span>{dep.relay ? "Private actions go through Cloak's relay: your wallet never sends an open, close, claim or withdrawal." : "No relay set: private actions are sent from your wallet (local testing only)."}</span>
+    </div>
   );
 }

@@ -6,6 +6,7 @@ import { keccak256, type Abi, type WalletClient } from "viem";
 import { FIELD } from "../../src/sdk/notes";
 import { proverAt } from "../../src/sdk/prove";
 import { Trader } from "../../src/sdk/trader";
+import { relayClient } from "../../src/sdk/relay-client";
 import type { Deployment } from "../../src/deploy/types";
 import { publicClient } from "./chain";
 import pool from "../../artifacts/contracts/CloakPerps.sol/CloakPerps.json";
@@ -25,5 +26,8 @@ export const KEY_MESSAGE = [
 export async function openAccount(wallet: WalletClient, dep: Deployment): Promise<Trader> {
   const sig = await wallet.signMessage({ account: wallet.account!, message: KEY_MESSAGE });
   const secret = BigInt(keccak256(sig)) % FIELD;
-  return new Trader(wallet, publicClient, dep, { abis: { pool: ABIS.pool, usdc: ABIS.usdc }, prove: proverAt("/circuits") }, secret);
+  const relayUrl = (import.meta.env.VITE_RELAY_URL as string | undefined) ?? dep.relay;
+  // Private actions go through the relay, so this wallet never sends them; without one (local tests) it does.
+  const relay = relayUrl ? relayClient(relayUrl) : undefined;
+  return new Trader(wallet, publicClient, dep, { abis: { pool: ABIS.pool, usdc: ABIS.usdc }, prove: proverAt("/circuits"), relay }, secret);
 }

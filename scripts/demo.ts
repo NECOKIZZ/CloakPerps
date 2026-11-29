@@ -4,17 +4,21 @@
  *
  *   TRADER_PK=0x... [DEPLOYMENT=deployments/elysium-testnet.json] npm run demo
  *
- * Needs a keeper running against the same deployment.
+ * Needs a keeper (and its relay) running against the same deployment. The trader key needs a little Elysium testnet
+ * HYPE for its public steps (mint, approve, deposit).
  */
 import { readFileSync } from "node:fs";
 import { clients } from "../src/deploy/chain.ts";
 import type { Deployment } from "../src/deploy/deploy.ts";
 import { ARTIFACTS, artifact } from "../src/deploy/artifacts.ts";
 import { nodeTrader } from "../src/sdk/node.ts";
+import { relayClient } from "../src/sdk/relay-client.ts";
 
 const dep: Deployment = JSON.parse(readFileSync(process.env.DEPLOYMENT ?? "deployments/elysium-testnet.json", "utf8"));
 const { pub, wallet } = await clients("TRADER_PK");
-const t = nodeTrader(wallet, pub, dep);
+// Private actions through the deployment's relay (RELAY_URL overrides), as the page sends them.
+const relayUrl = process.env.RELAY_URL ?? dep.relay;
+const t = nodeTrader(wallet, pub, dep, undefined, relayUrl ? relayClient(relayUrl) : undefined);
 const usd = (x: number) => BigInt(Math.round(x * 1e6));
 const fmt = (x: bigint) => `$${(Number(x) / 1e6).toFixed(2)}`;
 const wait = async (what: string, ok: () => Promise<boolean>) => {
@@ -26,7 +30,7 @@ const wait = async (what: string, ok: () => Promise<boolean>) => {
 };
 
 const mark = (await pub.readContract({ address: dep.core, abi: artifact(ARTIFACTS.MockHyperCore).abi, functionName: "markPx", args: [0] })) as bigint;
-console.log(`BTC at ${fmt(mark)} (paper Hyperliquid)`);
+console.log(`BTC at ${fmt(mark)} (Hyperliquid ${dep.hyperliquid ?? "testnet"})`);
 await t.mintTestUsdc(usd(1_000));
 await t.deposit(usd(1_000));
 console.log(`deposited ${fmt(usd(1_000))} as a private margin note`);

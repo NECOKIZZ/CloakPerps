@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createChart, type IChartApi, type IPriceLine, type ISeriesApi, type UTCTimestamp } from "lightweight-charts";
-import { INTERVALS, useCandles, type Candle, type Interval } from "./hl";
+import { INTERVALS, NETWORK, useCandles, type Candle, type Interval } from "./hl";
 
 /**
  * A CSS colour token, as plain rgb() the chart library can parse: browsers report color-mix() results as
@@ -105,7 +105,7 @@ export function Chart({ coin, lines }: { coin: string; lines: Line[] }) {
             <button key={i} className={i === interval ? "on" : ""} onClick={() => setInterval_(i)}>{i}</button>
           ))}
         </div>
-        <span className="muted" style={{ fontSize: 12 }}>Hyperliquid · {coin}-USD</span>
+        <span className="muted" style={{ fontSize: 12 }}>Hyperliquid{NETWORK === "testnet" ? " testnet" : ""} · {coin}-USD</span>
       </div>
       <div className="chart-host">
         {legend && (

@@ -67,27 +67,40 @@ in `src/model/rules.ts` (the simulations).
 
 Every fee goes to the backup fund; every deficit comes out of it. Below zero, no market opens.
 
-## Testnet: paper Hyperliquid
+## Testnet: real orders on Hyperliquid testnet
 
-Until ElysiumCoreWriter ships, the pool's Hyperliquid is `MockHyperCore`, and the keeper feeds it Hyperliquid's real
-mark prices and hourly funding from Hyperliquid's public API. Testers trade against real BTC, ETH, SOL and HYPE
-prices with test USDC (anyone may mint it), and nothing touches the real Hyperliquid.
+Until ElysiumCoreWriter ships, the pool's Hyperliquid is `KeeperCore` (`contracts/core/KeeperCore.sol`), which has
+the same shape: the pool calls `placeOrder`, KeeperCore emits `OrderIntent`, and the keeper places that order on
+Hyperliquid testnet from the pool's account with a trade-only agent key, then calls `report` with the fill. The keeper
+also feeds marks, funding and the account's value; the pool refuses trades when they're over 3 minutes old. Swapping
+in ElysiumCoreWriter later replaces only KeeperCore and the keeper's venue. (`CORE=paper` deploys `MockHyperCore`
+instead: Hyperliquid's prices, no real orders.)
 
-- `npm run deploy` deploys Poseidon (from its fixed bytecode), the verifiers, the mock, test USDC and the pool, lists
-  the four markets of `src/deploy/markets.ts`, and writes `deployments/elysium-testnet.json`.
-- `npm run keeper` runs the keeper (`src/keeper/keeper.ts`): every few seconds it feeds the mock, fires every cell the
-  price has reached, and flushes every market with orders waiting. Firing and flushing are open to anyone; only
-  feeding needs the mock's feeder key.
+- `npm run deploy` deploys Poseidon, the verifiers, KeeperCore, test USDC and the pool, lists the markets of
+  `src/deploy/markets.ts`, seeds the backup fund and writes `deployments/elysium-testnet.json`.
+- `npm run keeper` runs the keeper and the relay. Firing and flushing are open to anyone; feeding and reporting fills
+  need the keeper key.
+- The relay (`src/keeper/relay.ts`) sends `open`, `requestClose`, `claim` and `spend` from its own address after
+  checking they'd succeed, so a trader's wallet only ever sends mint, approve and deposit.
 - `npm run demo` is a smoke test: deposit, open a small BTC long, close, claim, withdraw.
 
-The pool is 17 kB, under the 24 kB limit, and Poseidon deploys from `poseidon-solidity`'s fixed bytecode.
+Operator and tester steps are in [TESTNET.md](TESTNET.md).
+
+## Guards
+
+- **Float rule**: `floatBps` (20%) × the pool's net position, at mark, must be no more than the Hyperliquid account's
+  value, or new opens revert `FloatShort`.
+- **Backup fund rule**: each position's stop falls in a band `bandWidth` wide. When an open lands in a band,
+  `gapLossBps` × (that band's size plus its larger neighbour's, on that side, at mark) must be no more than the fund,
+  or the open reverts `FundShort`.
+- **Partial fills**: when Hyperliquid fills part of a batch, whole orders are filled in turn (fires, then closes, then
+  opens); the rest wait for the next batch. A remainder the pool holds itself (`strayLots`) is traded back next batch.
+
+The pool is 24.4 kB, just under the 24.6 kB limit; the next feature needs a split.
 
 ## Not in v0
 
-- The fund rule read off the stop book (spec, section 6): v0 caps open size per market and per position instead.
-- The float between Elysium and Hyperliquid (spec, section 9): in v0 every dollar stays in the pool contract, and the
-  mock keeps Hyperliquid's side.
-- Partial fills: a batch fills whole or fails.
 - Margin from Gloam's vault: v0 takes USDC deposits directly.
+- ElysiumCoreWriter: the keeper is trusted to report fills and prices honestly until it ships.
 - Production proving keys: `npm run setup` makes development keys from local randomness. Mainnet needs a public phase
   1 and a multi-party phase 2.

@@ -1,0 +1,16 @@
+# The keeper and relay on Render (as Cloak's keeper runs). Set the secrets in Render's dashboard, never in the repo.
+services:
+  - type: web
+    name: cloaked-perps-keeper
+    runtime: node
+    plan: starter
+    buildCommand: npm ci && npx hardhat compile
+    startCommand: npm run keeper
+    healthCheckPath: /health
+    envVars:
+      - key: DEPLOYMENT
+        value: deployments/elysium-testnet.json
+      - key: KEEPER_PK
+        sync: false
+      - key: HL_AGENT_PK
+        sync: false

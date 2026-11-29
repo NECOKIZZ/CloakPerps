@@ -47,6 +47,10 @@ const ADDR = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"; // Hardhat's test acc
   await waitFor("order proved and sent", () => p.getByText("Opening in the next batch").isVisible().catch(() => false), 180000);
   await waitFor("filled by the keeper's batch", async () => (await p.locator(".tbl tbody tr").first().textContent()).includes("Open") && !(await p.locator(".tbl tbody tr").first().textContent()).includes("next batch"));
   await p.screenshot({ path: `${SHOTS}/flow-2-open.png` });
+  await p.getByRole("button", { name: "Pool" }).click();
+  await waitFor("the Pool tab shows the float", async () => /Float used/.test(await p.locator(".bottom").textContent()) && /\$1,000,000\.00/.test(await p.locator(".bottom").textContent()));
+  await p.screenshot({ path: `${SHOTS}/flow-2b-pool.png` });
+  await p.getByRole("button", { name: /^Positions/ }).click();
   await p.locator(".tbl").getByRole("button", { name: "Close" }).click();
   await waitFor("closed by the keeper's batch", () => p.locator(".tbl").getByRole("button", { name: "Claim" }).isVisible(), 180000);
   await p.screenshot({ path: `${SHOTS}/flow-3-closed.png` });
@@ -59,5 +63,9 @@ const ADDR = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC"; // Hardhat's test acc
   await p.screenshot({ path: `${SHOTS}/flow-4-withdrawn.png` });
   if (errors.length) throw new Error("page errors:\n" + errors.slice(0, 5).join("\n"));
   console.log("no page errors");
+  // The wallet sent only public steps (mint, approve, deposit); every private action came from the relayer.
+  const sent = await fetch("http://127.0.0.1:8545", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionCount", params: [ADDR, "latest"] }) }).then((r) => r.json());
+  if (Number(sent.result) !== 3) throw new Error(`the trader's wallet sent ${Number(sent.result)} transactions, expected 3 (mint, approve, deposit)`);
+  console.log("the trader's wallet sent only mint, approve and deposit: every private action went through the relay");
   await b.close();
 })().catch((e) => { console.error("FAILED:", e.message); process.exit(1); });

@@ -4,8 +4,17 @@
  */
 import { useEffect, useRef, useState } from "react";
 
-const INFO = "https://api.hyperliquid.xyz/info";
-const WS = "wss://api.hyperliquid.xyz/ws";
+let INFO = "https://api.hyperliquid.xyz/info";
+let WS = "wss://api.hyperliquid.xyz/ws";
+export let NETWORK: "mainnet" | "testnet" = "mainnet";
+
+/** Which Hyperliquid the page reads: the one the deployment trades on. Set once, before anything subscribes. */
+export function setNetwork(n: "mainnet" | "testnet") {
+  NETWORK = n;
+  const host = n === "testnet" ? "api.hyperliquid-testnet.xyz" : "api.hyperliquid.xyz";
+  INFO = `https://${host}/info`;
+  WS = `wss://${host}/ws`;
+}
 
 export interface Ctx {
   markPx: number;

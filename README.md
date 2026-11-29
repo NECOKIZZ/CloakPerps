@@ -25,17 +25,20 @@ The full design, with its open problems, is in [docs/SPEC.md](docs/SPEC.md).
 
 ```
 docs/SPEC.md          the design
+docs/TESTNET.md       running the testnet, and the page for testers
 docs/PROTOCOL.md      how it's built: notes, proofs, a position's life on chain, what v0 leaves out
 docs/SIM-GAPS.md      what price history says about gaps past a stop (generated)
 docs/SIM-POOL.md      the pool on real price history: backup fund and float (generated)
 circuits/             the four proofs (circom): open, own, claim, spend
-contracts/            the pool (CloakPerps.sol), the margin tree, the Hyperliquid adapter and its test mock
+contracts/            the pool (CloakPerps.sol), the margin tree, KeeperCore (Hyperliquid via the keeper) and a mock
 src/sdk/              notes, the margin tree, the open rules in integers, proving
+src/keeper/           the keeper (feeds, fires, batches, Hyperliquid orders) and the relay
 src/model/            the rules in floating point, for the simulations
 sim/                  simulations on real price history
 app/                  the trading page (Vite + React): Cloak's look, Hyperliquid's layout and market data
 keys/                 the circuits' proving keys and wasm, matching contracts/verifiers (development keys)
 scripts/setup.ts      builds the circuits, their keys and their Solidity verifiers (skips circuits that have keys)
+render.yaml           the keeper as a Render service; vercel.json hosts the page
 test/                 rules, circuits, and the whole flow on Hardhat's chain with real proofs
 ```
 
@@ -53,15 +56,15 @@ npm run setup
 npm test
 ```
 
-To put it on Elysium testnet, with a wallet holding a little testnet HYPE
-([faucet](https://elysium.kinetiq.xyz/testnet-faucet)) for the deploy and another for the keeper:
+Elysium testnet, trading on Hyperliquid testnet: the full steps (wallets, the Hyperliquid account and its agent key,
+Render, Vercel) are in [docs/TESTNET.md](docs/TESTNET.md). In short:
 
 ```bash
-DEPLOYER_PK=0x... KEEPER_ADDRESS=0x... npm run deploy
+DEPLOYER_PK=0x... KEEPER_ADDRESS=0x... HL_ACCOUNT=0x... RELAY_URL=https://... npm run deploy
 ```
 
 ```bash
-KEEPER_PK=0x... npm run keeper
+KEEPER_PK=0x... HL_AGENT_PK=0x... npm run keeper
 ```
 
 ```bash
@@ -74,7 +77,8 @@ The trading page (Cloak's look, laid out like Hyperliquid's perps page; market d
 npm run app
 ```
 
-The whole page in a real browser, against a local chain with the contracts deployed and the keeper running:
+The whole page in a real browser, against a local chain with the contracts deployed in keeper mode, the keeper and the
+relay running, and fills at Hyperliquid testnet's live prices:
 
 ```bash
 npm run test:ui

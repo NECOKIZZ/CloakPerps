@@ -1,35 +1,48 @@
 /**
- * Deploys Cloaked Perps v0 (paper Hyperliquid, test USDC, development keys) to Elysium testnet.
+ * Deploys Cloaked Perps to Elysium testnet.
  *
- *   DEPLOYER_PK=0x... [KEEPER_ADDRESS=0x...] [RPC_URL=...] npm run deploy
+ *   DEPLOYER_PK=0x... KEEPER_ADDRESS=0x... HL_ACCOUNT=0x... RELAY_URL=https://... npm run deploy
  *
- * The deployer needs a little testnet HYPE (https://elysium.kinetiq.xyz/testnet-faucet). It becomes the pool's owner
- * and the mock's feeder; with KEEPER_ADDRESS set, the feeder role moves to the keeper. Writes deployments/<chain>.json.
+ * Defaults to keeper mode on Hyperliquid testnet: the pool trades the Hyperliquid testnet account HL_ACCOUNT through
+ * KeeperCore, and the keeper at KEEPER_ADDRESS feeds prices and places orders. CORE=paper deploys the mock instead
+ * (prices copied from Hyperliquid, no real orders). HL=mainnet reads Hyperliquid mainnet instead of testnet.
+ *
+ * The deployer needs a little Elysium testnet HYPE (https://elysium.kinetiq.xyz/testnet-faucet). It becomes the pool's
+ * owner, and $100,000 of test USDC seeds the backup fund (FUND_SEED, in USD, to change it). Writes
+ * deployments/elysium-testnet.json.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { formatEther } from "viem";
+import { formatEther, isAddress, type Address } from "viem";
 import { clients } from "../src/deploy/chain.ts";
 import { deployAll } from "../src/deploy/deploy.ts";
 import { ARTIFACTS, artifact } from "../src/deploy/artifacts.ts";
-import { MARKETS } from "../src/deploy/markets.ts";
-import { HyperliquidPrices } from "../src/keeper/keeper.ts";
+import { MARKETS, type HyperliquidNetwork } from "../src/deploy/markets.ts";
+import { Hyperliquid } from "../src/keeper/hyperliquid.ts";
 
+const coreKind = (process.env.CORE ?? "keeper") as "keeper" | "paper";
+const network = (process.env.HL ?? "testnet") as HyperliquidNetwork;
 const { account, pub, wallet } = await clients("DEPLOYER_PK");
 const chainId = await pub.getChainId();
 if (chainId !== 99801 && !process.env.ALLOW_ANY_CHAIN) throw new Error(`chain ${chainId} is not Elysium testnet (99801)`);
+const keeper = (process.env.KEEPER_ADDRESS ?? account.address) as Address;
+const hlAccount = process.env.HL_ACCOUNT as Address | undefined;
+if (!isAddress(keeper)) throw new Error("KEEPER_ADDRESS isn't an address");
+if (coreKind === "keeper" && (!hlAccount || !isAddress(hlAccount))) throw new Error("set HL_ACCOUNT: the pool's Hyperliquid account (keeper mode)");
 console.log(`deployer ${account.address}, ${formatEther(await pub.getBalance({ address: account.address }))} HYPE`);
+console.log(`mode: ${coreKind}, Hyperliquid ${network}; keeper ${keeper}${hlAccount ? `; Hyperliquid account ${hlAccount}` : ""}`);
 
-const quotes = await new HyperliquidPrices().prices();
+const quotes = await new Hyperliquid(network).prices();
 const marks = Object.fromEntries(MARKETS.map((m) => [m.coin, BigInt(Math.round(quotes[m.coin]!.markPx * 1e6))]));
-console.log("starting prices from Hyperliquid:", Object.fromEntries(MARKETS.map((m) => [m.coin, quotes[m.coin]!.markPx])));
+console.log(`starting prices from Hyperliquid ${network}:`, Object.fromEntries(MARKETS.map((m) => [m.coin, quotes[m.coin]!.markPx])));
 
-const dep = await deployAll(wallet, pub, marks);
-const keeper = process.env.KEEPER_ADDRESS;
-if (keeper) {
+const dep = await deployAll(wallet, pub, marks, {
+  coreKind, hyperliquid: network, keeper, hlAccount, relay: process.env.RELAY_URL,
+  fundSeed: process.env.FUND_SEED ? BigInt(Math.round(Number(process.env.FUND_SEED) * 1e6)) : undefined,
+});
+if (coreKind === "paper" && keeper.toLowerCase() !== account.address.toLowerCase()) {
   const hash = await wallet.writeContract({ address: dep.core, abi: artifact(ARTIFACTS.MockHyperCore).abi, functionName: "setFeeder", args: [keeper] });
   await pub.waitForTransactionReceipt({ hash });
-  console.log(`feeder: ${keeper}`);
 }
 const dir = join(import.meta.dirname, "..", "deployments");
 mkdirSync(dir, { recursive: true });

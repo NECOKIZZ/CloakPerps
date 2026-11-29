@@ -3,8 +3,10 @@
  *
  *   npm run test:ui
  *
- * Starts a local chain (Hardhat), deploys Cloaked Perps on it, runs the keeper (with Hyperliquid's real prices), serves
- * the app pointed at the chain, and drives test/ui/flow.cjs in Chromium. Needs `npm run setup` and `npm run compile`
+ * Starts a local chain (Hardhat), deploys Cloaked Perps on it in keeper mode (KeeperCore, as on testnet), runs the
+ * keeper and the relay, serves the app pointed at the chain, and drives test/ui/flow.cjs in Chromium. The pool's
+ * Hyperliquid account is a stand-in that fills every order at Hyperliquid testnet's live price (no keys needed); the
+ * market data on the page is Hyperliquid testnet's own. Needs `npm run setup` and `npm run compile`
  * first, and Playwright's Chromium (preinstalled here; elsewhere `npx playwright install chromium`).
  * Screenshots land in build/ui/.
  */
@@ -16,7 +18,9 @@ import { privateKeyToAccount } from "viem/accounts";
 import { hardhat } from "viem/chains";
 import { createServer } from "vite";
 import { deployAll } from "../src/deploy/deploy.ts";
-import { HyperliquidPrices, Keeper } from "../src/keeper/keeper.ts";
+import { Keeper, type TradingVenue } from "../src/keeper/keeper.ts";
+import { Hyperliquid } from "../src/keeper/hyperliquid.ts";
+import { startRelay } from "../src/keeper/relay.ts";
 import { MARKETS } from "../src/deploy/markets.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -44,8 +48,18 @@ await waitRpc();
 const transport = http(RPC);
 const pub = createPublicClient({ chain: hardhat, transport });
 const wallet = createWalletClient({ chain: hardhat, transport, account: DEPLOYER });
-const quotes = await new HyperliquidPrices().prices();
-const dep = await deployAll(wallet, pub, Object.fromEntries(MARKETS.map((m) => [m.coin, BigInt(Math.round(quotes[m.coin]!.markPx * 1e6))])));
+const testnet = new Hyperliquid("testnet");
+const quotes = await testnet.prices();
+const dep = await deployAll(wallet, pub, Object.fromEntries(MARKETS.map((m) => [m.coin, BigInt(Math.round(quotes[m.coin]!.markPx * 1e6))])), {
+  coreKind: "keeper", hyperliquid: "testnet", hlAccount: "0x000000000000000000000000000000000000dEaD", relay: "http://127.0.0.1:18788",
+});
+const venue: TradingVenue = {
+  account: dep.hlAccount,
+  prices: () => testnet.prices(),
+  accountValue: async () => 1_000_000,
+  place: async (o) => ({ size: o.coins, px: (await testnet.prices())[dep.markets.find((m) => m.asset === o.asset)!.coin]!.markPx }),
+};
+const relay = startRelay(wallet, pub, dep, 18788);
 console.log(`deployed locally: pool ${dep.pool}`);
 
 execSync("npm run -s app:assets", { cwd: ROOT, stdio: "inherit" });
@@ -53,7 +67,7 @@ const depFile = join(ROOT, "app", "public", "deployment.json");
 writeFileSync(depFile, JSON.stringify(dep));
 
 let running = true;
-const keeper = new Keeper(wallet, pub, dep, new HyperliquidPrices());
+const keeper = new Keeper(wallet, pub, dep, venue);
 (async () => {
   while (running) {
     await keeper.tick().catch((e) => console.error("keeper:", (e as Error).message.split("\n")[0]));
@@ -79,6 +93,7 @@ const code = await new Promise<number>((resolve) => {
 
 running = false;
 await server.close();
+relay.close();
 rmSync(depFile, { force: true }); // the local deployment must not linger for the testnet app
 stop();
 console.log(code === 0 ? `passed; screenshots in ${shots}` : "FAILED");
