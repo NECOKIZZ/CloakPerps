@@ -193,13 +193,53 @@ So for Cloaked Perps:
 **Orders.** One Hyperliquid account for the pool, bound to our contract. Each batch is one net intent; opposite orders
 cross inside at the mid, as Unseen does.
 
-**Our own keeper.** The agent key can trade the pool's account, so "no key can trade" doesn't hold as on HyperEVM. Our
+**Our own keeper.** The agent key can trade the pool's account, so "no key can trade" doesn't hold as on HyperEVM
+(though, with HyperEVM custody, no key can withdraw). Our
 keeper signs only intents our contract emitted, and the contract checks every fill against its own position read back
 through the precompile. A wrong fill stops the market (close-only).
 
+**Custody on HyperEVM (Kinetiq's answer, Nov 30).** An Elysium contract can't own a Hyperliquid account: Elysium isn't
+in Hyperliquid's validator set the way HyperEVM is. Kinetiq's recommended setup, which we adopt:
+
+- A small **custody contract on HyperEVM** owns the pool's Hyperliquid account through HyperEVM's CoreWriter. No key
+  can withdraw from that account: only the custody contract's own code moves money out.
+- The custody contract **approves the trading agent** tied to our Elysium contract. Elysium does the trading (orders
+  and other supported actions through ElysiumCoreWriter and that agent); HyperEVM holds the money. The agent can
+  trade, never withdraw.
+- **Money out goes to one place:** the custody contract only sends USDC back to our Elysium pool, through the
+  canonical bridge. Because the destination is fixed in code, anyone may trigger a transfer: no trusted key, and a
+  stolen keeper key can't redirect a dollar.
+- **Deposits on either chain:** USDC sent to the custody contract on HyperEVM goes straight into the Hyperliquid
+  account; USDC from Elysium first crosses the canonical bridge to HyperEVM, then goes into the same account.
+
+What this removes: the Hyperliquid account's master key, which was the biggest custody risk (whoever held it could
+withdraw the float). What stays: the agent, trade-only, signed by Kinetiq's managed signer or our own keeper.
+
+| | Before | With HyperEVM custody |
+| --- | --- | --- |
+| Pool's Hyperliquid account | A normal account; its master key can withdraw | Owned by the custody contract; no key can withdraw |
+| Agent | Trade-only key | Same |
+| Money out | Whoever holds the master key | Only back to our Elysium pool, by code |
+
+The custody contract does four things and nothing else:
+1. owns the account (it's the account, as a HyperEVM contract calling CoreWriter);
+2. approves the agent (and can rotate it, behind a timelock, if a key leaks);
+3. moves USDC between its HyperEVM balance and the Hyperliquid account;
+4. sends USDC to the Elysium pool over the canonical bridge, nowhere else.
+
+*Still to confirm with Kinetiq:* that ElysiumCoreWriter signs for an agent approved by a HyperEVM contract (so our
+Elysium contract trades an account it doesn't own), and that the read precompile shows that account's fills,
+positions and balance to our Elysium contract (the float rule and fill checks need them).
+
+On testnet, KeeperCore already has this shape (orders out as intents, an agent places them), so the move is: deploy the
+custody contract on HyperEVM testnet, make it the pool's Hyperliquid account, approve the agent from it, and point
+`HL_ACCOUNT` at it.
+
 **Collateral: a float, never a per-user bridge.** The pool keeps a buffer of USDC already in its Hyperliquid account.
 Margin notes stay on Elysium; the buffer backs them on Hyperliquid. The buffer is topped up in bulk, one transfer for
-everyone, sized ahead of demand so nobody waits 24 hours. Payouts come back to Elysium in about a minute.
+everyone, sized ahead of demand so nobody waits 24 hours: Elysium → canonical bridge → the custody contract on
+HyperEVM → the Hyperliquid account. Payouts come back the other way (account → custody contract → Elysium pool) in
+about a minute.
 
 **How big** ([SIM-POOL.md](SIM-POOL.md)): margin at 10x on the net of everyone's positions, plus the account's worst
 fall within any 24 hours. In the pool simulation (65% of traders long, 10x at most) that came to **9–12% of open
@@ -217,10 +257,14 @@ reports a price; the sequencer attests it.
    [SIM-GAPS.md](SIM-GAPS.md) and [SIM-POOL.md](SIM-POOL.md). Still open: the bucket size, the per-position cap, and
    a crowded-book run (stops clustered at round numbers).*
 2. **Reference model**: the rules above as plain code, the source of truth for the circuits.
-3. **Circuits + contracts on Elysium testnet**: notes, stop book, backup fund, against a stand-in for Hyperliquid.
-4. **Hyperliquid**: when the precompiles (or their testnet) are available.
-5. **Hidden stops** (section 12), after the contract split.
-6. **Audit** of the circuits and contracts, then mainnet with low caps.
+3. **Circuits + contracts on Elysium testnet**: notes, stop book, backup fund, trading Hyperliquid testnet through
+   KeeperCore. *Done; see [TESTNET.md](TESTNET.md).*
+4. **HyperEVM custody** (section 9): the custody contract on HyperEVM testnet owns the pool's Hyperliquid account and
+   approves the agent; money out only to the Elysium pool.
+5. **Hyperliquid through ElysiumCoreWriter**: when the precompiles (or their testnet) are available, replacing
+   KeeperCore.
+6. **Hidden stops** (section 12), after the contract split.
+7. **Audit** of the circuits and contracts, then mainnet with low caps.
 
 ## 11. What stays public, stated plainly
 

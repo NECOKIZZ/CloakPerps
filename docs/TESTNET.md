@@ -119,6 +119,8 @@ These are testnet trade-offs, not the mainnet design:
 - The proving keys in `keys/` are development keys. Mainnet needs a public ceremony.
 - The keeper is trusted to report fills and prices honestly. Mainnet replaces it with ElysiumCoreWriter, which reads
   Hyperliquid's state directly.
+- The pool's Hyperliquid testnet account is a normal account here, so its master key can withdraw. Mainnet puts it
+  under a custody contract on HyperEVM that only sends money back to the pool (SPEC.md, section 9).
 - The relay sees which IP sent which proof. It never sees deposits or owners.
 
 ---
