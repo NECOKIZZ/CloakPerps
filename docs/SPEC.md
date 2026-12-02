@@ -276,6 +276,27 @@ reports a price; the sequencer attests it.
 
 What doesn't: who holds anything, how much they deposited, and which positions belong together.
 
+## Observations (Dec 2, not acted on)
+
+Read against the two rules (section 2) while comparing with other private perps. Recorded only; nothing is changed.
+
+- **A batch with no answer freezes its market.** One batch flies at a time, and nothing times it out. If `onFill`
+  never comes, every later stop, close and open in that market queues behind it. A timeout that anyone can call,
+  settling from the pool account's real position read through the precompile, would close it, and fills would no
+  longer rest on the keeper's word.
+- **The backup fund has no floor in `claim`.** `fund += closeFee - deficit` can go below zero, and the payout is
+  then drawn from the pool's USDC, which is other traders' margin. Section 6.4 says a gap past the fund is a public
+  debt instead. Breaks risk 2 as written.
+- **Firing needs a signer, not just a crank.** Bands and `fire` cover our keepers being down, but a fired stop only
+  closes anything once an agent places it on Hyperliquid. More than one approved agent (Kinetiq's signer, our keeper,
+  a spare), and the custody contract's own CoreWriter as a last resort, would cover a signer outage.
+- **A live market's settings can change under open positions.** `listMarket` on a listed market can change
+  `bucketWidth`, `bandWidth` and `K`, which moves where existing stops sit. Locking those once a market is live,
+  with only caps changeable, would close it.
+- **Worth doing later:** interrupted actions that resume after a closed tab and are never sent twice (checked against
+  the chain first), and receipts anyone can check in their own browser (as Cloak's `CloakReceiptCheck`). Passkey
+  accounts wait on the Turnkey partnership.
+
 ## 12. Hidden stops (planned, not built)
 
 Today each position's stop and take-profit sit on a public board, so anyone can fire them, but anyone can also see
