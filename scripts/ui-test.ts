@@ -58,6 +58,7 @@ const venue: TradingVenue = {
   prices: () => testnet.prices(),
   accountValue: async () => 1_000_000,
   place: async (o) => ({ size: o.coins, px: (await testnet.prices())[dep.markets.find((m) => m.asset === o.asset)!.coin]!.markPx }),
+  fillOf: async () => null,
 };
 const relay = startRelay(wallet, pub, dep, 18788);
 console.log(`deployed locally: pool ${dep.pool}`);

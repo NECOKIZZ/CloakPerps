@@ -96,7 +96,11 @@ Operator and tester steps are in [TESTNET.md](TESTNET.md).
 - **Partial fills**: when Hyperliquid fills part of a batch, whole orders are filled in turn (fires, then closes, then
   opens); the rest wait for the next batch. A remainder the pool holds itself (`strayLots`) is traded back next batch.
 
-The pool is 24.4 kB, just under the 24.6 kB limit; the next feature needs a split.
+The pool is two contracts sharing one storage (`PerpsState`): `CloakPerps` (notes, positions, claims, admin; 14.3 kB)
+and `PerpsBatches` (fires, batches, fills, expiry; 18.5 kB), which the pool runs by delegatecall. Every function is
+declared on `CloakPerps`, so the pool has one address and one ABI. A batch takes at most 48 items, fired cells first;
+a batch Hyperliquid hasn't answered in 2 minutes can be expired by anyone. Who can call what, and why each is safe:
+[SECURITY.md](SECURITY.md).
 
 ## Not in v0
 

@@ -19,6 +19,7 @@ export function artifact(path: string): Artifact {
 
 export const ARTIFACTS = {
   CloakPerps: "contracts/CloakPerps.sol/CloakPerps.json",
+  PerpsBatches: "contracts/PerpsBatches.sol/PerpsBatches.json",
   MockHyperCore: "contracts/test/MockHyperCore.sol/MockHyperCore.json",
   KeeperCore: "contracts/core/KeeperCore.sol/KeeperCore.json",
   TestUSDC: "contracts/test/TestUSDC.sol/TestUSDC.json",

@@ -53,9 +53,11 @@ export async function deployAll(wallet: WalletClient, pub: PublicClient, initial
     claim: await send(a("ClaimVerifier").bytecode),
     spend: await send(a("SpendVerifier").bytecode),
   };
+  const B = a("PerpsBatches");
+  const batches = await send(link(B, { PoseidonT3: poseidonT3, PoseidonT5: poseidonT5 }), B.abi, [core]);
   const P = a("CloakPerps");
   const pool = await send(link(P, { PoseidonT3: poseidonT3, PoseidonT5: poseidonT5 }), P.abi, [
-    usdc, core, verifiers.open, verifiers.own, verifiers.claim, verifiers.spend,
+    usdc, core, verifiers.open, verifiers.own, verifiers.claim, verifiers.spend, batches,
   ]);
   if (coreKind === "keeper") await call(core, a("KeeperCore").abi, "setPool", [pool]);
 
@@ -91,7 +93,7 @@ export async function deployAll(wallet: WalletClient, pub: PublicClient, initial
     deployedAt: new Date().toISOString(),
     block: block.toString(),
     poseidonT3, poseidonT5, usdc, coreKind, core, hyperliquid: network, hlAccount: opts.hlAccount, relay: opts.relay,
-    verifiers, pool,
+    verifiers, pool, batches,
     markets: MARKETS.map((m) => ({ id: m.id, coin: m.coin, asset: m.asset[network] })),
     note: coreKind === "paper"
       ? "Cloaked Perps with paper Hyperliquid (MockHyperCore fed real prices by the keeper) and a test USDC anyone may mint. Development proving keys. Testnet only."

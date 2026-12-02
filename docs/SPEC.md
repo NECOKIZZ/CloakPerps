@@ -289,7 +289,8 @@ reports a price; the sequencer attests it.
    next.*
 5. **Hyperliquid through ElysiumCoreWriter**: when the precompiles (or their testnet) are available, replacing
    KeeperCore.
-6. **Hidden stops** (section 12), after the contract split.
+6. **Hidden stops** (section 12). *The split is done (Dec 2): CloakPerps 14.3 kB and PerpsBatches 18.5 kB, both
+   under the 24.6 kB limit, sharing one storage (PerpsState).*
 7. **Audit** of the circuits and contracts, then mainnet with low caps.
 
 ## 11. What stays public, stated plainly
@@ -302,23 +303,21 @@ reports a price; the sequencer attests it.
 
 What doesn't: who holds anything, how much they deposited, and which positions belong together.
 
-## Observations (Dec 2, not acted on)
+## Observations (Dec 2)
 
-Read against the two rules (section 2) while comparing with other private perps. Recorded only; nothing is changed.
+Read against the two rules (section 2) while comparing with other private perps. The full review of every function
+followed: [SECURITY.md](SECURITY.md).
 
-- **A batch with no answer freezes its market.** One batch flies at a time, and nothing times it out. If `onFill`
-  never comes, every later stop, close and open in that market queues behind it. A timeout that anyone can call,
-  settling from the pool account's real position read through the precompile, would close it, and fills would no
-  longer rest on the keeper's word.
-- **The backup fund has no floor in `claim`.** `fund += closeFee - deficit` can go below zero, and the payout is
-  then drawn from the pool's USDC, which is other traders' margin. Section 6.4 says a gap past the fund is a public
-  debt instead. Breaks risk 2 as written.
+- **A batch with no answer freezes its market.** *Fixed:* `expireBatch`, anyone, after 2 minutes; a late fill is the
+  house's. Settling from the account's real position through the precompile waits for ElysiumCoreWriter.
+- **The backup fund has no floor in `claim`.** *Corrected on review:* a claim with a deficit pays its owner zero and
+  nobody else; the deficit only records the hole the gap already left in the Hyperliquid account. Below zero, every
+  market stops opening (section 6.4 as written). Nothing is drawn from other traders' notes.
 - **Firing needs a signer, not just a crank.** Bands and `fire` cover our keepers being down, but a fired stop only
   closes anything once an agent places it on Hyperliquid. More than one approved agent (Kinetiq's signer, our keeper,
   a spare), and the custody contract's own CoreWriter as a last resort, would cover a signer outage.
-- **A live market's settings can change under open positions.** `listMarket` on a listed market can change
-  `bucketWidth`, `bandWidth` and `K`, which moves where existing stops sit. Locking those once a market is live,
-  with only caps changeable, would close it.
+- **A live market's settings can change under open positions.** *Fixed:* the asset, `K`, cell and band widths are
+  locked once listed, and the fee can only go down.
 - **Worth doing later:** interrupted actions that resume after a closed tab and are never sent twice (checked against
   the chain first), and receipts anyone can check in their own browser (as Cloak's `CloakReceiptCheck`). Passkey
   accounts wait on the Turnkey partnership.

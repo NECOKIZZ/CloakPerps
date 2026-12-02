@@ -27,6 +27,8 @@ export interface TradingVenue extends PriceSource {
   readonly account?: Address;
   accountValue(): Promise<number>;
   place(o: { asset: number; isBuy: boolean; coins: number; limitPx: number; cloid: Hex }): Promise<Fill>;
+  /** What an order (by cloid) filled, if the venue knows it; null if it doesn't. */
+  fillOf(cloid: Hex): Promise<Fill | null>;
 }
 
 /** Hyperliquid mainnet's prices (paper mode's default source). */
@@ -52,6 +54,8 @@ const TP_NONE_SHORT = -(2n ** 63n);
 /** keeper mode: feed at least this often (the adapter refuses marks older than its maxAge), or when a mark moves. */
 const FEED_EVERY_MS = 20_000;
 const FEED_MOVE = 0.0005;
+/** The pool's BATCH_TIMEOUT, seconds: a batch unanswered this long is expired. */
+const BATCH_TIMEOUT = 120n;
 
 export class Keeper {
   readonly cells = new Set<Hex>();
@@ -156,7 +160,21 @@ export class Keeper {
     }[];
     const done: TickReport["orders"] = [];
     for (const { args: o } of logs) {
-      if (!(await this.read<boolean>(this.dep.core, KCORE, "open", [o.cloid]))) continue;
+      if (!(await this.read<boolean>(this.dep.core, KCORE, "open", [o.cloid]))) {
+        // Expired by the pool before we answered: never place it now, but if it did go out (we placed it, then
+        // stalled), report what filled, so the pool books it as the house's and the account stays matched.
+        if (await this.read<boolean>(this.dep.core, KCORE, "expired", [o.cloid])) {
+          const known = await hl.fillOf(hlCloid(this.dep.pool, o.cloid));
+          if (known && known.size > 0) {
+            const K = await this.lotsPerCoin(Number(o.cloid >> 56n));
+            let lots = BigInt(Math.floor(known.size * Number(K) + 1e-9));
+            if (lots > o.lots) lots = o.lots;
+            await this.write(this.dep.core, KCORE, "report", [o.cloid, lots, BigInt(Math.round(known.px * 1e6))]);
+            done.push({ cloid: o.cloid.toString(), lots: lots.toString(), px: String(Math.round(known.px * 1e6)) });
+          }
+        }
+        continue;
+      }
       const market = Number(o.cloid >> 56n);
       const K = await this.lotsPerCoin(market);
       const fill = await hl.place({ asset: o.asset, isBuy: o.isBuy, coins: Number(o.lots) / Number(K), limitPx: Number(o.limitPx) / 1e6, cloid: hlCloid(this.dep.pool, o.cloid) });
@@ -214,7 +232,9 @@ export class Keeper {
 
   async tick(): Promise<TickReport> {
     const fed = await this.feed();
-    const orders = await this.orders();
+    // Hyperliquid unreachable must not stop the rest: fires, expiries and flushes go on (a batch it never answers is
+    // expired after BATCH_TIMEOUT, and its orders taken back).
+    const orders = await this.orders().catch(() => [] as TickReport["orders"]);
     await this.scan();
     const fired: TickReport["fired"] = [];
     for (const f of await this.reached()) {
@@ -226,8 +246,22 @@ export class Keeper {
       }
     }
     const flushed: number[] = [];
+    const now = (await this.pub.getBlock({ blockTag: "latest" })).timestamp;
     for (const m of this.dep.markets) {
-      const [opens, closes, fires, inFlight] = await this.read<readonly [bigint, bigint, bigint, boolean]>(this.dep.pool, POOL, "pending", [m.id]);
+      let [opens, closes, fires, inFlight] = await this.read<readonly [bigint, bigint, bigint, boolean]>(this.dep.pool, POOL, "pending", [m.id]);
+      if (inFlight) {
+        // A batch Hyperliquid never answered (a lost report): expire it so the market moves on.
+        const since = await this.read<bigint>(this.dep.pool, POOL, "inFlightSince", [m.id]);
+        if (since > 0n && now >= since + BATCH_TIMEOUT) {
+          try {
+            await this.write(this.dep.pool, POOL, "expireBatch", [m.id]);
+            inFlight = false;
+            [opens, closes, fires] = await this.read<readonly [bigint, bigint, bigint, boolean]>(this.dep.pool, POOL, "pending", [m.id]);
+          } catch {
+            // Someone else expired it, or the answer just came.
+          }
+        }
+      }
       if (!inFlight && opens + closes + fires > 0n) {
         try {
           await this.write(this.dep.pool, POOL, "flush", [m.id]);
@@ -238,7 +272,7 @@ export class Keeper {
       }
     }
     // Orders a flush just asked for go out now, not a tick later.
-    if (flushed.length) orders.push(...(await this.orders()));
+    if (flushed.length) orders.push(...(await this.orders().catch(() => [] as TickReport["orders"])));
     return { fed, orders, fired, flushed };
   }
 }

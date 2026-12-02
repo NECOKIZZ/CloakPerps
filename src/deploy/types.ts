@@ -20,6 +20,8 @@ export interface Deployment {
   relay?: string;
   verifiers: { open: Address; own: Address; claim: Address; spend: Address };
   pool: Address;
+  /** The batch half of the pool (PerpsBatches), which the pool runs by delegatecall. */
+  batches?: Address;
   markets: { id: number; coin: string; asset: number }[];
   note: string;
 }

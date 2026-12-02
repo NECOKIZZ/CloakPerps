@@ -111,6 +111,7 @@ test("keeper mode: the pool trades a Hyperliquid account through KeeperCore, and
       placed.push(o);
       return { size: o.coins, px: mark };
     },
+    fillOf: async () => null,
   };
   const keeper = new Keeper(env.admin as never, env.pub as never, env.dep, venue);
   const relay = startRelay(env.admin as never, env.pub as never, env.dep, 18_787);

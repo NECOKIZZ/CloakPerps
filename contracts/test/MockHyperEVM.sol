@@ -98,6 +98,15 @@ contract MockGatewayRouter {
         return address(this);
     }
 
+    function inbox() external view returns (address) {
+        return address(this);
+    }
+
+    /// @notice The inbox's submission fee: 1 wei per byte here.
+    function calculateRetryableSubmissionFee(uint256 dataLength, uint256) external pure returns (uint256) {
+        return dataLength;
+    }
+
     function outboundTransferCustomRefund(
         address token,
         address refundTo,

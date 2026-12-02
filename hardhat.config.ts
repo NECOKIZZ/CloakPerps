@@ -11,7 +11,7 @@ export default defineConfig({
   },
   paths: { sources: "./contracts" },
   networks: {
-    // v0's pool is one contract; it may exceed 24 kB until it's split for a real deploy.
-    default: { type: "edr-simulated", allowUnlimitedContractSize: true },
+    // Real chains' 24 kB limit holds here too: the pool is split (CloakPerps + PerpsBatches) to fit it.
+    default: { type: "edr-simulated" },
   },
 });

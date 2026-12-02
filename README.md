@@ -27,10 +27,12 @@ The full design, with its open problems, is in [docs/SPEC.md](docs/SPEC.md).
 docs/SPEC.md          the design
 docs/TESTNET.md       running the testnet, and the page for testers
 docs/PROTOCOL.md      how it's built: notes, proofs, a position's life on chain, what v0 leaves out
+docs/SECURITY.md      every function, who can call it, what can go wrong, and the tests for each
 docs/SIM-GAPS.md      what price history says about gaps past a stop (generated)
 docs/SIM-POOL.md      the pool on real price history: backup fund and float (generated)
 circuits/             the four proofs (circom): open, own, claim, spend
-contracts/            the pool (CloakPerps.sol), the margin tree, KeeperCore (Hyperliquid via the keeper) and a mock
+contracts/            the pool (CloakPerps.sol + PerpsBatches.sol on one storage, PerpsState.sol), the margin tree,
+                      KeeperCore (Hyperliquid via the keeper) and a mock
 contracts/custody/    PoolCustody: the pool's Hyperliquid account, held by a contract on HyperEVM (money out only to the pool)
 src/sdk/              notes, the margin tree, the open rules in integers, proving
 src/keeper/           the keeper (feeds, fires, batches, Hyperliquid orders) and the relay

@@ -27,10 +27,14 @@ contract KeeperCore is IHyperCore {
     mapping(uint32 => Asset) public assets;
     /// @notice Orders the pool placed that the keeper hasn't reported yet.
     mapping(uint64 => bool) public open;
+    /// @notice Orders the pool expired before the keeper reported them: never placed from now on, but a fill that did
+    ///         happen is still reported (the pool books it as the house's).
+    mapping(uint64 => bool) public expired;
 
     event OrderIntent(uint64 indexed cloid, uint32 asset, bool isBuy, uint64 lots, uint64 limitPx);
     event Filled(uint64 indexed cloid, uint64 filledLots, uint64 avgPx);
     event Fed(uint64 at, uint256 accountValue);
+    event Expired(uint64 indexed cloid);
 
     error Unauthorized();
     error Stale();
@@ -89,10 +93,19 @@ contract KeeperCore is IHyperCore {
         emit OrderIntent(cloid, asset, isBuy, lots, limitPx);
     }
 
-    /// @notice What Hyperliquid filled of order `cloid` (immediate-or-cancel: final once reported).
-    function report(uint64 cloid, uint64 filledLots, uint64 avgPx) external only(keeper) {
-        if (!open[cloid]) revert UnknownOrder();
+    function cancelOrder(uint64 cloid) external only(address(pool)) {
+        if (!open[cloid]) return;
         delete open[cloid];
+        expired[cloid] = true;
+        emit Expired(cloid);
+    }
+
+    /// @notice What Hyperliquid filled of order `cloid` (immediate-or-cancel: final once reported). For an expired
+    ///         order, only a fill that did happen is worth reporting.
+    function report(uint64 cloid, uint64 filledLots, uint64 avgPx) external only(keeper) {
+        if (open[cloid]) delete open[cloid];
+        else if (expired[cloid]) delete expired[cloid];
+        else revert UnknownOrder();
         emit Filled(cloid, filledLots, avgPx);
         pool.onFill(cloid, filledLots, avgPx);
     }

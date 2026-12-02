@@ -199,7 +199,7 @@ test("money out goes only to the pool, and money owed to the pool is never depos
   await s.withdrawable.write.set([usd(50_000)]);
   await s.margin.write.set([usd(50_000), 0n, 0n, usd(50_000)]);
   await s.as(s.operator).write.release([usd(30_000)]);
-  await rejects(s.as(s.stranger).write.bridgeOut([1n, 1n, 1n]), "Nothing"); // hasn't arrived on HyperEVM yet
+  await rejects(s.as(s.operator).write.bridgeOut([300_000n, 1n, 1_000n], { value: 301_000n }), "Nothing"); // hasn't arrived on HyperEVM yet
 
   // HyperCore credits the released USDC, and a fresh deposit lands next to it.
   await s.usdc.write.mint([s.custody.address, usd(30_000) + usd(2_000)]);
@@ -207,11 +207,17 @@ test("money out goes only to the pool, and money owed to the pool is never depos
   await s.as(s.stranger).write.deposit();
   assert.equal(await s.usdc.read.balanceOf([USDC_SYSTEM]), usd(2_000), "only the deposit went in");
 
-  await s.as(s.stranger).write.bridgeOut([100_000n, 1n, 5n], { value: 7n });
+  // Fees too low to run on Elysium by themselves are refused; so is anyone but the operator in the first day.
+  await rejects(s.as(s.operator).write.bridgeOut([299_999n, 1n, 1_000n], { value: 300_999n }), "BadParams");
+  await rejects(s.as(s.operator).write.bridgeOut([300_000n, 1n, 999n], { value: 301_000n }), "BadParams");
+  await rejects(s.as(s.operator).write.bridgeOut([300_000n, 1n, 1_000n], { value: 300_999n }), "BadParams");
+  await rejects(s.as(s.stranger).write.bridgeOut([300_000n, 1n, 1_000n], { value: 301_000n }), "Unauthorized");
+  await s.time(DAY);
+  await s.as(s.stranger).write.bridgeOut([300_000n, 1n, 1_000n], { value: 301_000n });
   assert.equal((await s.router.read.lastTo()).toLowerCase(), s.pool.account.address.toLowerCase());
   assert.equal((await s.router.read.lastRefundTo()).toLowerCase(), s.pool.account.address.toLowerCase());
   assert.equal(await s.router.read.lastAmount(), usd(30_000));
-  assert.equal(await s.router.read.lastValue(), 7n);
+  assert.equal(await s.router.read.lastValue(), 301_000n);
   assert.equal(await s.custody.read.owedToPool(), 0n);
   assert.equal(await s.usdc.read.balanceOf([s.custody.address]), 0n);
 });

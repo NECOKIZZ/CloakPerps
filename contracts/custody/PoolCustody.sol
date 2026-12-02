@@ -22,6 +22,7 @@ interface ICoreDepositWallet {
 /// @notice The parent-chain side of an Arbitrum Orbit token bridge (Elysium settles to HyperEVM).
 interface IGatewayRouter {
     function getGateway(address token) external view returns (address);
+    function inbox() external view returns (address);
     function outboundTransferCustomRefund(
         address token,
         address refundTo,
@@ -31,6 +32,11 @@ interface IGatewayRouter {
         uint256 gasPriceBid,
         bytes calldata data
     ) external payable returns (bytes memory);
+}
+
+/// @notice The bridge's inbox on the parent chain: what a retryable ticket's submission costs.
+interface IInbox {
+    function calculateRetryableSubmissionFee(uint256 dataLength, uint256 baseFee) external view returns (uint256);
 }
 
 /// @notice The pool's Hyperliquid account, held by a contract on HyperEVM (SPEC.md section 9).
@@ -59,6 +65,12 @@ contract PoolCustody {
     address public constant REVOKED = address(uint160(uint256(keccak256("cloakperps.custody.revoked"))));
     /// @notice The shortest delay a new agent can wait.
     uint64 public constant MIN_AGENT_DELAY = 1 days;
+    /// @notice A bridge transfer's least L2 gas, and the calldata size its submission fee is checked for: a transfer
+    ///         sent with less can't run by itself on Elysium and would wait for someone to redeem it by hand.
+    uint256 public constant MIN_BRIDGE_GAS = 300_000;
+    uint256 public constant BRIDGE_DATA = 1_000;
+    /// @notice After a release, the operator alone bridges for this long; then anyone may (if the operator is gone).
+    uint256 public constant BRIDGE_GRACE = 1 days;
 
     // ---- Fixed at deploy ----
     IERC20Min public immutable usdc;
@@ -99,6 +111,8 @@ contract PoolCustody {
     ///         by a block, so several releases in one block are counted together.
     uint64 public releasedInBlock;
     uint256 public releaseBlock;
+    /// @notice When `release` was last called.
+    uint256 public releasedAt;
 
     event AgentProposed(string name, address agent, uint64 readyAt);
     event AgentApproved(string name, address agent);
@@ -250,6 +264,7 @@ contract PoolCustody {
         if (releaseBlock != block.number) (releaseBlock, releasedInBlock) = (block.number, 0);
         releasedInBlock += usd6;
         owedToPool += usd6;
+        releasedAt = block.timestamp;
         // Perp to spot, then spot USDC to its system address, which credits this contract on HyperEVM.
         _send(abi.encodePacked(ACTION_USD_CLASS_TRANSFER, abi.encode(usd6, false)));
         _send(abi.encodePacked(ACTION_SPOT_SEND, abi.encode(usdcSystem, usdcToken, usd6 * weiPerUsd6)));
@@ -257,8 +272,14 @@ contract PoolCustody {
     }
 
     /// @notice Sends what's owed to the pool (as much of it as has arrived on HyperEVM) to the Elysium pool over the
-    ///         canonical bridge. Anyone may call it and pay the bridge's fee (`msg.value`): the destination is fixed.
+    ///         canonical bridge, paying the bridge's fee (`msg.value`). The destination is fixed. The operator may call
+    ///         it at any time; anyone may once BRIDGE_GRACE has passed since the last release. The fee can't be set too
+    ///         low to run on Elysium by itself (at least MIN_BRIDGE_GAS, and the inbox's submission fee).
     function bridgeOut(uint256 maxGas, uint256 gasPriceBid, uint256 maxSubmissionCost) external payable {
+        if (msg.sender != operator && block.timestamp < releasedAt + BRIDGE_GRACE) revert Unauthorized();
+        if (maxGas < MIN_BRIDGE_GAS || gasPriceBid == 0) revert BadParams();
+        if (maxSubmissionCost < IInbox(router.inbox()).calculateRetryableSubmissionFee(BRIDGE_DATA, block.basefee)) revert BadParams();
+        if (msg.value < maxSubmissionCost + maxGas * gasPriceBid) revert BadParams();
         uint256 bal = usdc.balanceOf(address(this));
         uint256 amount = owedToPool < bal ? owedToPool : bal;
         if (amount == 0) revert Nothing();

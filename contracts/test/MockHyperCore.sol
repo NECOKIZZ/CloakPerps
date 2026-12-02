@@ -66,6 +66,9 @@ contract MockHyperCore is IHyperCore {
         else IHyperCoreReceiver(msg.sender).onFill(cloid, filled, uint64(px));
     }
 
+    /// @notice Hyperliquid fills at once, so there's nothing to hold back: a deferred fill is still delivered.
+    function cancelOrder(uint64) external {}
+
     function deliver() external {
         for (uint256 i; i < pending.length; i++) {
             Pending memory p = pending[i];

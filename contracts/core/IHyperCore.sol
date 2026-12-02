@@ -20,6 +20,10 @@ interface IHyperCore {
     /// @notice Places one immediate-or-cancel order for the pool's account. The fill comes back later, by
     ///         `IHyperCoreReceiver.onFill`, as on ElysiumCoreWriter (not atomic).
     function placeOrder(uint32 asset, bool isBuy, uint64 lots, uint64 limitPx, uint64 cloid) external;
+
+    /// @notice The pool gave up waiting for order `cloid` (the batch expired). Don't place it if it isn't out yet; if
+    ///         it was, its fill still comes back by `onFill`, and the pool books it as the house's.
+    function cancelOrder(uint64 cloid) external;
 }
 
 interface IHyperCoreReceiver {
