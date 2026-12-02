@@ -102,6 +102,38 @@ Partial fills are handled: if Hyperliquid fills only part of a batch, whole orde
 then closes, then opens) and the rest wait for the next batch. Anything left on the pool's side is sold back in the
 next batch.
 
+### 6. Optional: the account under a custody contract (HyperEVM testnet)
+
+Instead of a normal Hyperliquid account, the pool's account can be a contract on HyperEVM testnet, `PoolCustody`
+(SPEC.md section 9). No key can withdraw from it: it approves the keeper's agent, takes USDC in, and sends USDC out
+only to the Elysium pool.
+
+```bash
+DEPLOYER_PK=0x... POOL=0x... HL_AGENT=0x... USDC=0x... BRIDGE_ROUTER=0x... npm run deploy:custody
+```
+
+- `POOL`: the pool's address from `deployments/elysium-testnet.json`.
+- `HL_AGENT`: the agent wallet's address (not its key).
+- `USDC`: USDC's ERC-20 on HyperEVM testnet. Add `CORE_DEPOSIT=0x...` if USDC goes into HyperCore through Circle's
+  CoreDepositWallet there.
+- `BRIDGE_ROUTER`: the canonical Elysium bridge's gateway router on HyperEVM testnet.
+
+The deployer needs a little HyperEVM testnet HYPE. Then:
+
+1. Send the custody contract some USDC on HyperEVM and call `deposit()`. The account exists on Hyperliquid once it
+   holds funds.
+2. Call `approveAgent("keeper")` (anyone can). Check on Hyperliquid testnet that the agent shows for the contract's
+   address.
+3. Redeploy the pool with `HL_ACCOUNT` set to the custody contract's address (or set the keeper's `HL_ACCOUNT` to it).
+
+A new agent waits 2 days (`proposeAgent`, then `approveAgent`); `revokeAgent` is immediate. `release` moves USDC out
+of the account, never below 15% of the open notional, and `bridgeOut` sends it to the pool and nowhere else.
+
+To check on testnet before relying on it: that HyperCore accepts the agent approval from a contract account, the USDC
+route into HyperCore (system address or CoreDepositWallet) and its decimals, and the bridge router's address. On
+testnet the pool's margin is its own test USDC, so USDC bridged back from HyperEVM is a different token: keep topping
+up the float by hand there.
+
 ### If something goes wrong
 
 | Symptom | Likely cause |
@@ -119,8 +151,9 @@ These are testnet trade-offs, not the mainnet design:
 - The proving keys in `keys/` are development keys. Mainnet needs a public ceremony.
 - The keeper is trusted to report fills and prices honestly. Mainnet replaces it with ElysiumCoreWriter, which reads
   Hyperliquid's state directly.
-- The pool's Hyperliquid testnet account is a normal account here, so its master key can withdraw. Mainnet puts it
-  under a custody contract on HyperEVM that only sends money back to the pool (SPEC.md, section 9).
+- Unless it's set up under `PoolCustody` (step 6), the pool's Hyperliquid testnet account is a normal account, so its
+  master key can withdraw. Mainnet puts it under the custody contract, which only sends money back to the pool
+  (SPEC.md, section 9).
 - The relay sees which IP sent which proof. It never sees deposits or owners.
 
 ---

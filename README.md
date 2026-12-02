@@ -31,6 +31,7 @@ docs/SIM-GAPS.md      what price history says about gaps past a stop (generated)
 docs/SIM-POOL.md      the pool on real price history: backup fund and float (generated)
 circuits/             the four proofs (circom): open, own, claim, spend
 contracts/            the pool (CloakPerps.sol), the margin tree, KeeperCore (Hyperliquid via the keeper) and a mock
+contracts/custody/    PoolCustody: the pool's Hyperliquid account, held by a contract on HyperEVM (money out only to the pool)
 src/sdk/              notes, the margin tree, the open rules in integers, proving
 src/keeper/           the keeper (feeds, fires, batches, Hyperliquid orders) and the relay
 src/model/            the rules in floating point, for the simulations

@@ -235,6 +235,25 @@ On testnet, KeeperCore already has this shape (orders out as intents, an agent p
 custody contract on HyperEVM testnet, make it the pool's Hyperliquid account, approve the agent from it, and point
 `HL_ACCOUNT` at it.
 
+**Built (Dec 2): `contracts/custody/PoolCustody.sol`**, with tests (`test/custody.test.ts`) and a deploy script
+(`npm run deploy:custody`, [TESTNET.md](TESTNET.md) step 6). How each of the four duties works:
+
+| Duty | Who | Rule |
+| --- | --- | --- |
+| Approve an agent | Admin proposes, anyone approves | A new agent waits 2 days (at least 1). The first one, set at deploy, needs no wait. |
+| Revoke an agent | Admin | At once: the name is handed to an address nobody holds a key for. |
+| USDC into the account | Anyone | Everything the contract holds that isn't owed to the pool. Through Circle's CoreDepositWallet, or USDC's system address. |
+| USDC out of the account | The operator, or anyone once the account holds no position | Never below 15% of open notional beyond what HyperCore says is withdrawable. Every release in a block counts against one reading, since HyperCore's state lags by a block. |
+| USDC to the pool | Anyone, paying the bridge fee | Only what was released, only to the pool (and refunds to the pool). |
+
+HyperCore runs actions after the block and drops refused ones silently, so the contract never relies on an action's
+result: approvals can be sent again, and amounts are bounded from the read precompiles (withdrawable, margin summary)
+before asking. A stolen operator key can only move money to the pool. A stolen admin key can propose an agent, which
+anyone watching has 2 days to see, and can revoke agents.
+
+*Still to check on HyperEVM testnet:* HyperCore accepting an agent approval from a contract account, USDC's route and
+decimals into HyperCore, and the bridge router's address.
+
 **Collateral: a float, never a per-user bridge.** The pool keeps a buffer of USDC already in its Hyperliquid account.
 Margin notes stay on Elysium; the buffer backs them on Hyperliquid. The buffer is topped up in bulk, one transfer for
 everyone, sized ahead of demand so nobody waits 24 hours: Elysium → canonical bridge → the custody contract on
@@ -260,7 +279,8 @@ reports a price; the sequencer attests it.
 3. **Circuits + contracts on Elysium testnet**: notes, stop book, backup fund, trading Hyperliquid testnet through
    KeeperCore. *Done; see [TESTNET.md](TESTNET.md).*
 4. **HyperEVM custody** (section 9): the custody contract on HyperEVM testnet owns the pool's Hyperliquid account and
-   approves the agent; money out only to the Elysium pool.
+   approves the agent; money out only to the Elysium pool. *Contract, tests and deploy script built; testnet deploy
+   next.*
 5. **Hyperliquid through ElysiumCoreWriter**: when the precompiles (or their testnet) are available, replacing
    KeeperCore.
 6. **Hidden stops** (section 12), after the contract split.

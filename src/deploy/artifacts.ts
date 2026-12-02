@@ -22,6 +22,7 @@ export const ARTIFACTS = {
   MockHyperCore: "contracts/test/MockHyperCore.sol/MockHyperCore.json",
   KeeperCore: "contracts/core/KeeperCore.sol/KeeperCore.json",
   TestUSDC: "contracts/test/TestUSDC.sol/TestUSDC.json",
+  PoolCustody: "contracts/custody/PoolCustody.sol/PoolCustody.json",
   OpenVerifier: "contracts/verifiers/OpenVerifier.sol/OpenVerifier.json",
   OwnVerifier: "contracts/verifiers/OwnVerifier.sol/OwnVerifier.json",
   ClaimVerifier: "contracts/verifiers/ClaimVerifier.sol/ClaimVerifier.json",

@@ -10,6 +10,7 @@
     "setup": "tsx scripts/setup.ts",
     "compile": "hardhat compile",
     "deploy": "tsx scripts/deploy.ts",
+    "deploy:custody": "tsx scripts/deploy-custody.ts",
     "keeper": "tsx scripts/keeper.ts",
     "demo": "tsx scripts/demo.ts",
     "app:assets": "tsx scripts/app-assets.ts",
