@@ -9,9 +9,11 @@ account builds up a history, and nothing links one position to another or to a w
 
 Traders' margin lives as USDC notes in Gloam's vault on Elysium. A Cloaked Perps contract holds **one account on
 Hyperliquid** and places every trader's order on Hyperliquid's real book. Hyperliquid's own traders take the other side:
-**we never take a side and never bet against anyone.** The account's position on Hyperliquid is the sum of everyone's
+**we never take a side and never bet against anyone** (the house only holds a fired stop for the moments it takes
+to sell it). The account's position on Hyperliquid is the sum of everyone's
 positions. Each trader's share of it is a **position note** only they can open. Every position has a **forced stop**
-and a **safety deposit**, so one trader's loss is paid by that trader's own money, never by anyone else's.
+that closes at exactly its price: the trader loses at most their deposit's share at the stop, and the house (backed
+by the backup fund) takes over the position at that price and bears any gap, never another trader.
 
 ## 2. The two major risks
 
@@ -22,7 +24,7 @@ someone claim a position they don't hold, or claim more than it's worth. They mu
 against a reference model, and audited before mainnet.
 
 **Risk 2: one position eating another's.** The Hyperliquid account is shared. If a position closes worse than its own
-money can pay, the hole is in everyone's account. The forced stop, the safety deposit, the caps and the backup fund
+money can pay, the hole is in everyone's account. The forced stop closed at its price, the house, the caps and the backup fund
 (sections 5 and 6) exist so that this never reaches another trader.
 
 ## 3. Why not just Gloam's circuit
@@ -55,33 +57,41 @@ anonymous, one-off entry. It's never a row that builds up.
 **Standard lots.** Sizes come in fixed steps (as Eloscape's Split Play does with stakes), so a size doesn't fingerprint
 a trader. A large position is several lots, each its own note.
 
-## 5. Stops and the safety deposit
+## 5. Stops: closed at exactly their price
 
 **The stop is mandatory, and it's public in aggregate.** The contract keeps a **stop book**: for each market, side and
 price bucket (0.25% steps *(sim)*), the total size whose stop sits there. It shows sizes, never owners. This is the
 price of being on a real book: when the price reaches a bucket, the contract must actually close that size on
 Hyperliquid, so it has to know the size is there. Anyone may crank it.
 
-**The rule we chose for where a stop may sit:** the trader may lose **at most 80% of their deposit** at the stop, and
-the 20%+ left over must cover a sudden gap of **G** past the stop:
+**Where a stop may sit:** the trader may lose **at most 80% of their deposit** at the stop (fees included). That's
+all: no extra safety margin past the stop, at any leverage, because the stop is honoured exactly (below).
 
 ```
-loss at stop ≤ min(80%, 100% − leverage × G)      of the deposit
-G = 5% on BTC and ETH, 8% on SOL, 8% on HYPE      (sim)
+loss at stop ≤ 80% of the deposit
 ```
 
-| Leverage (BTC) | Most a trader can lose at the stop | Left as safety deposit |
-|---|---|---|
-| 2x | 80% | 20% |
-| 5x | 75% | 25% |
-| 10x | 50% | 50% |
+How close that puts the stop, against where Hyperliquid itself would liquidate the same position (BTC at $60,000, a
+$10,000 position; Hyperliquid's BTC maintenance margin is 1.25%):
 
-The interface shows all of it before the trade: "closed at X, you lose at most Y, Z comes back to you if the stop
-fills cleanly."
+| Leverage | Hyperliquid liquidates at | Our furthest stop | How far toward Hyperliquid's liquidation |
+|---|---|---|---|
+| 2x | $30,750 | $36,009 | 82% |
+| 5x | $48,750 | $50,422 | 85% |
+| 10x | $54,750 | $55,226 | 91% |
 
-**At the stop:** the bucket's size is closed on Hyperliquid in one order. Each note in the bucket can then claim
-`deposit − loss at the bucket's real fill price`. A clean fill means the trader gets the rest of the deposit back. A
-gap means the deposit absorbs it.
+(Before Dec 2 the rule also kept a gap allowance G in the deposit, which pulled the 10x stop in to $57,027, 57% of the
+way. Honouring stops exactly removed the need for it.)
+
+**At the stop: the trader closes at exactly the stop price.** The moment the price reaches the bucket, anyone may fire
+it. Every position in it closes at that bucket's price (the stop, shifted by funding, section 7), and each can claim
+at once: `deposit − loss at the stop`, nothing more, whatever happens next. The **house** takes the positions over at
+that price and sells them on Hyperliquid on its own lane, straight away, apart from everyone's voluntary orders. If
+the market gaps, the book is thin or a keeper is slow, the difference between the stop price and the house's fill is
+the house's, booked to the backup fund (section 6), which is sized for it. **What the page shows as the stop is what
+the trader gets**, and no trader's loss reaches another's money.
+
+The interface shows it before the trade: "closed at X, you lose at most Y."
 
 **Leverage cap: 10x at most on every market at launch**, whatever the market's own cap: 10x on BTC and ETH, 8x on SOL,
 5x on HYPE. It's raised only once the pool has a track record.
@@ -97,50 +107,46 @@ A trader may set a take-profit, or none. Two ways, the trader's choice:
   reached. Nothing extra is public, but it only fires while the device is online.
 
 A take-profit must be on the winning side of the entry and rounds onto a bucket edge toward the entry, so it may fire a
-little sooner than asked, never later. Unlike the stop, it doesn't move with funding: it only ever closes a position in
-profit, so it never protects anyone else's money. Its fill is at the bucket or better (a gap in the trader's favour is
-the trader's).
+little sooner than asked, never later. Unlike the stop, it doesn't move with funding. Like the stop, it closes at
+exactly its bucket's price, and the house sells it.
 
 **What the first simulation says** ([SIM-GAPS.md](SIM-GAPS.md), Binance history 2020 to Oct 2026):
 
 - A stop that fills within ~5 seconds slips far less than 1-minute candles suggest: BTC's worst 1-minute move (28%,
   Jul 26 2021, a single-venue wick) was 3.4% at 5 seconds.
-- **BTC and ETH, G = 5%.** Since 2023, BTC's worst move within 5 seconds was 5.4% (Oct 10 2025); every other worst
-  day was 2.2% or less. ETH's was 11.5% (Oct 10 2025, a spike on Binance spot) and 7.7% (Feb 3 2025). In 2020–2021
-  BTC reached 10.6% (Mar 12 2020). At the 10x cap, G = 5% still lets a trader lose half their deposit at the stop.
-  Gaps beyond G are the backup fund's job (section 6).
-- **SOL:** up to 27% within 5 seconds (May 19 2021). Raised from G 5% / 10x to **G 8% / 8x**. Still not enough for that
-  day, so SOL's caps stay low.
+- **BTC and ETH.** Since 2023, BTC's worst move within 5 seconds was 5.4% (Oct 10 2025); every other worst day was
+  2.2% or less. ETH's was 11.5% (Oct 10 2025, a spike on Binance spot) and 7.7% (Feb 3 2025). In 2020–2021 BTC
+  reached 10.6% (Mar 12 2020). These set what the house can lose per dollar of stops in a band (section 6).
+- **SOL:** up to 27% within 5 seconds (May 19 2021); 5.25% since 2023. Capped at 8x.
 - **HYPE:** 20.3% within 5 seconds on Oct 10 2025 (1-second candles built from Binance perp trades); every other worst
-  day 8.1% or less. G 8% / 5x covers every day but that one.
+  day 8.1% or less. Capped at 5x.
 - The figures are Binance's last trade. Hyperliquid's mark price is a median of several sources and moves less in a
   spike, so these are on the safe side.
 
-## 6. When a gap is bigger than the deposit
+## 6. When the market gaps past a stop: the house and the backup fund
 
 0. **Per-position cap at launch** (like Unseen's $50,000 per account on BTC and ETH) *(sim)*, on top of the market caps.
-1. **The backup fund pays it.** It's funded from trading fees from day one.
+1. **The house pays it.** A stop closes at its price for the trader; the house sells into the move, and the
+   difference is the backup fund's. The fund takes every trading fee from day one, and the house's gains when a fill
+   is better than the stop.
 2. **Caps keep the fund big enough, read off the public stop book.** A gap of X from a price p fills every stop between
-   p and p·(1 − X) near p·(1 − X), and each such position loses at most X − G of its notional beyond its deposit. The
-   stop book shows the size in every band, so the contract can check, without seeing a single position:
+   p and p·(1 − X) near p·(1 − X), and the house loses at most X of each one's notional. The stop book shows the size in
+   every band, so the contract can check, without seeing a single position:
 
    ```
-   fund ≥ max over bands of  (notional with stops in the band) × (X − G)
-   X = the worst 5-second move on record for the market (SIM-GAPS.md)
+   fund ≥ max over bands of  (notional with stops in the band and its larger neighbour) × X
+   X = the worst 5-second move since 2023 for the market (SIM-GAPS.md): BTC 5.5%, ETH 11.5%, SOL 5.25%, HYPE 20.35%
    ```
 
-   An open that would break it is refused. The caps grow only as the fund grows.
-
-   From the simulations, the worst-placed loss per dollar of exposed positions (X − G) is: BTC 0.4% in today's market
-   (5.6% counting March 2020), ETH 6.5% (Oct 10 2025, a Binance spot spike), SOL 0 in today's market (19% counting May
-   2021), HYPE 12.3% (Oct 10 2025). With stops spread out, as in the pool simulation, real deficits were far smaller:
-   none at all with 5-second fills, in today's market or on any crash day
-   ([SIM-POOL.md](SIM-POOL.md)). The rule is for a crowded book, where many stops sit at the same level.
-3. **Close-only when the fund is low.** If the fund falls below its target, the market takes only closing orders until
-   it's refilled.
-4. **No socialized losses.** We never charge one trader for another's gap. If 1–3 ever fail, the market stops and the
-   gap is an open debt of the fund, made public. That is the line Unseen's design crosses (it charges every position)
-   and we don't.
+   An open that would break it is refused. The caps grow only as the fund grows. With $100,000 in the fund, about $1.8M
+   of BTC stops can sit in one pair of bands. With stops spread out, as in the pool simulation, the house's real
+   losses were far smaller ([SIM-POOL.md](SIM-POOL.md)). The rule is for a crowded book, where many stops sit at the
+   same level.
+3. **The house's own losses are its own.** Partial fills and late answers from Hyperliquid also land with the house
+   (section 9), which sells them back; its gains and losses go to the fund, never to a trader.
+4. **No socialized losses.** We never charge one trader for another's gap. If the fund ever goes below zero (a move
+   past the worst on record), every market stops opening until it's refilled, and the shortfall is public. Nothing is
+   taken from anyone's notes. That is the line Unseen's design crosses (it charges every position) and we don't.
 
 ## 7. Funding: stops that move with it (no expiry)
 
@@ -190,8 +196,23 @@ early December; no address or ABI published yet):
 
 So for Cloaked Perps:
 
-**Orders.** One Hyperliquid account for the pool, bound to our contract. Each batch is one net intent; opposite orders
-cross inside at the mid, as Unseen does.
+**Orders.** One Hyperliquid account for the pool, bound to our contract. Each batch of voluntary orders is one net
+intent; opposite orders cross inside at the mid, as Unseen does. Stops don't batch: firing one closes its positions
+at their price at once, and the house sends its own intent to sell them (section 5).
+
+**How the contracts map onto it (Dec 2).** The pool talks to Hyperliquid through one interface, `IHyperCore`, already
+in ElysiumCoreWriter's shape:
+
+| `IHyperCore` | On Elysium | On testnet today (`KeeperCore`) |
+| --- | --- | --- |
+| `markPx`, `cumulativeFunding`, `accountValue` | the read precompile (sequencer-attested, stamped with the HyperCore block; the adapter refuses a stale one) | the keeper's feed, refused after 3 minutes |
+| `placeOrder(asset, isBuy, lots, limit, cloid)` | an intent to ElysiumCoreWriter; `cloid` is the intent's nonce | an `OrderIntent` event the keeper places |
+| `onFill(cloid, lots, px)` | the opt-in callback (we prefund its gas escrow); idempotent by `cloid` | the keeper's `report` |
+
+The pool never assumes an intent filled. It waits for the answer, takes each answer once (by `cloid`), and books
+anything Hyperliquid did that no order took to the house. So moving to Elysium is a new adapter contract behind
+the same interface, with no change to the pool. If an answer is ever lost, anyone can give up on a batch after 2
+minutes, and a late answer still lands with the house.
 
 **Our own keeper.** The agent key can trade the pool's account, so "no key can trade" doesn't hold as on HyperEVM
 (though, with HyperEVM custody, no key can withdraw). Our
@@ -335,7 +356,7 @@ weakening isolation.
   separately to each keeper's key, so any keeper can read it and a lost key blocks nothing. It lives on chain, so a
   keeper that restarts rebuilds the whole stop book from the chain alone.
 - The order carries `stopCommit = Poseidon(stop, tp, salt)` instead of the plain stop.
-- The `open` proof checks the safety rules (leverage cap, loss at the stop, gap allowance, safety deposit) against the
+- The `open` proof checks the safety rules (leverage cap, loss at the stop) against the
   hidden stop and proves the commitment matches. Isolation holds exactly as before.
 - No 2-of-3 threshold key for now. Running keepers hold the decrypted stops in memory anyway, as an exchange's
   matching engine does, so a hacked keeper leaks them either way; what a threshold would add is availability, and
@@ -356,7 +377,7 @@ weakening isolation.
   for HYPE (capped at 5x). Example: stop $91,000, band $90,000–$92,000. The public sees "a stop somewhere in
   $90k–$92k", which isn't enough to hunt a level.
 - The contract caps total size per band (the backup fund rule already counts stops in bands), so a stack of stops
-  firing at once can't gap Hyperliquid past the safety deposits.
+  firing at once can't gap Hyperliquid past what the backup fund can cover.
 - **While the price is inside the band, only keepers fire**, at the exact stop. Nobody else can touch the position.
 - **Once the price is past the band's far edge** (below $90,000 for that long), the stop has certainly been crossed,
   so **anyone** can fire the position at the market price. No secret is needed: the band is public. This is the
@@ -373,33 +394,16 @@ weakening isolation.
 
 ### Who pays for a late stop
 
-The trader, from their own deposit: never us, never other traders. At open, the safety deposit is checked against
-the loss at the band's **edge**, not at the stop.
-
-Example: BTC $100,000; deposit $1,000; 0.1 BTC long (10x), so every $1,000 BTC falls costs $100. Stop $91,000, band
-$90k–$92k. Loss at the stop is $900; loss at the edge is $1,000; the deposit covers it, so the open is allowed. If it
-didn't, the page offers three ways: deposit a bit more, a slightly smaller position, or a stop a bit closer. (The
-existing gap allowance comes on top; left out here for simple numbers.)
-
-- Normal day: the stop fires at $91,000, the loss is $900, and the other $100 comes back at claim.
-- Bad day: keepers are down and it fires at about $90,000; the loss is about $1,000, the deposit and nothing more.
-
-Nothing is subtracted and there's no fee: the extra is a security deposit only lost if our keepers fail. The page
-already picks the stop automatically; with bands it picks it about 1% closer for BTC. The cost of the band is that its
-width comes out of the room before the deposit runs out, which is why bands stay narrow.
-
-Every exchange works this way: a stop is a trigger, not a guaranteed price, and fills worse when the price jumps past
-it. Ours has a guaranteed limit: never past the band's edge. The tester guide says so plainly.
-
-*Later (mainnet):* when a stop is fired past the edge, meaning our keepers missed it, the backup fund refunds the
-trader the difference between their stop and the fill. That keeps our word on the stop even when our tech fails, at
-a small cost to the fund on rare days. Decide once we see how often keepers miss.
+The house, never the trader: a hidden stop, once revealed, closes at exactly its price like a public one (section 5).
+If our keepers are down and the price crosses the band's far edge, anyone may fire the position there, and it still
+closes at its stop; the house sells it at whatever the market gives, and the fund absorbs the difference. That's why
+the fund rule counts stops by band (section 6): the band edge bounds how late a missed stop can be fired.
 
 ### Keepers and speed
 
 - Run two or three keepers, on different servers and providers. They fire every stop at its exact price day to day.
-- Forced closes don't wait for the next batch: a partial fill on fires is resent at once at a wider limit rather than
-  queued.
+- Stops don't wait for a batch: a fire closes its positions at once, and the house resends whatever Hyperliquid
+  didn't fill as soon as each answer comes back.
 - Until ElysiumCoreWriter ships, the keeper's price feed is the bottleneck: feed the mark fast and fire on it at once.
 
 ### What we can then claim

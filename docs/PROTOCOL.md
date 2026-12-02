@@ -35,7 +35,7 @@ USD in usd6 (1e-6 USD), prices in usd6 per coin, sizes in lots, `K` lots per coi
 
 | Circuit | Proves | Public inputs |
 |---|---|---|
-| `open` | A margin note in the tree is spent (nullifier); `deposit` of it is locked in a position note, the open fee paid, the rest kept as a change note; the order obeys the open rules (leverage cap, loss at the stop, gap G) at the market's parameters, taking the entry at the order's limit | root, nullifier, change note, position note, the order, the open fee, the market's parameters |
+| `open` | A margin note in the tree is spent (nullifier); `deposit` of it is locked in a position note, the open fee paid, the rest kept as a change note; the order obeys the open rules (leverage cap, loss at the stop; the gap allowance G is 0 since stops close at their price) at the market's parameters, taking the entry at the order's limit | root, nullifier, change note, position note, the order, the open fee, the market's parameters |
 | `own` | You hold a position note, for one action (a close at a limit) | position note, its order, the action |
 | `claim` | A closed position's deposit + gain − loss becomes a new margin note; what the deposit can't cover is a public deficit | position note, its order, gain, loss, deficit, new note |
 | `spend` | A margin note is spent: an amount out to a recipient, the rest as change | root, nullifier, change note, amount, recipient |
@@ -93,14 +93,17 @@ Operator and tester steps are in [TESTNET.md](TESTNET.md).
 - **Backup fund rule**: each position's stop falls in a band `bandWidth` wide. When an open lands in a band,
   `gapLossBps` × (that band's size plus its larger neighbour's, on that side, at mark) must be no more than the fund,
   or the open reverts `FundShort`.
-- **Partial fills**: when Hyperliquid fills part of a batch, whole orders are filled in turn (fires, then closes, then
-  opens); the rest wait for the next batch. A remainder the pool holds itself (`strayLots`) is traded back next batch.
+- **Partial fills**: when Hyperliquid fills part of a batch, whole orders are filled in turn (closes, then opens); the
+  rest are taken back. What filled that no order took is the house's (`strayLots`), which sells it straight back.
 
-The pool is two contracts sharing one storage (`PerpsState`): `CloakPerps` (notes, positions, claims, admin; 14.3 kB)
-and `PerpsBatches` (fires, batches, fills, expiry; 18.5 kB), which the pool runs by delegatecall. Every function is
-declared on `CloakPerps`, so the pool has one address and one ABI. A batch takes at most 48 items, fired cells first;
-a batch Hyperliquid hasn't answered in 2 minutes can be expired by anyone. Who can call what, and why each is safe:
-[SECURITY.md](SECURITY.md).
+The pool is two contracts sharing one storage (`PerpsState`): `CloakPerps` (notes, positions, claims, admin) and
+`PerpsBatches` (fires, batches, fills, the house), which the pool runs by delegatecall. Every function is declared on
+`CloakPerps`, so the pool has one address and one ABI.
+
+A fired cell closes at exactly its price, and the house takes its positions over and sells them on Hyperliquid on its
+own lane (`houseOrders`, `houseCost`; its results go to the fund). Voluntary orders batch, up to 96 a batch, each
+filled within its limit or taken back. Anything Hyperliquid fills that no order took is the house's. A batch unanswered
+for 2 minutes can be expired by anyone. Who can call what, and why each is safe: [SECURITY.md](SECURITY.md).
 
 ## Not in v0
 

@@ -15,8 +15,9 @@ in a public ledger: nobody sees who holds it, and nothing links one position to 
   private, and nothing links it to the same trader's other positions.
 - **Trades** go to Hyperliquid's real book through one shared account, via Kinetiq's ElysiumCoreWriter. Hyperliquid's
   own traders take the other side; Cloaked Perps never bets against anyone.
-- **Nobody's loss reaches anybody else.** Every position has a mandatory stop and a safety deposit sized for a sudden
-  gap past it, a backup fund covers what's left, and losses are never charged to other traders.
+- **Nobody's loss reaches anybody else.** Every position has a mandatory stop that closes at exactly its price (at
+  most 80% of the deposit lost). The house takes the position over at that price and sells it on Hyperliquid; any gap
+  is the backup fund's, and losses are never charged to other traders.
 - **No one bridges.** The pool keeps a USDC float on Hyperliquid, topped up in bulk; margin stays on Elysium.
 
 The full design, with its open problems, is in [docs/SPEC.md](docs/SPEC.md).

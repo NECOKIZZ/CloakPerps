@@ -52,7 +52,7 @@ test("the keeper flushes an open, follows the price down and fires the stop", { 
   r = await keeper.tick();
   assert.equal(r.fired.length, 1);
   assert.equal(r.fired[0]!.byStop, true);
-  assert.deepEqual(r.flushed, [0], "the forced close went out in the same tick");
+  assert.deepEqual(r.flushed, [], "a stop needs no batch: it closed when it fired, and the house sold it");
   assert.equal(await alice.claimable(pos), true);
 
   const c = await alice.claim(pos);

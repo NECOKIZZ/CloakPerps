@@ -564,7 +564,7 @@ function PoolHealth({ dep }: { dep: Deployment | null }) {
   return (
     <div className="empty" style={{ display: "grid", gap: 10, maxWidth: 640 }}>
       <div className="summary">
-        <div className="kv"><span>Backup fund (pays any gap a deposit can't)</span><span>{h ? money(h.fund) : "–"}</span></div>
+        <div className="kv"><span>Backup fund (takes any gap past a stop)</span><span>{h ? money(h.fund) : "–"}</span></div>
         <div className="kv"><span>Float on Hyperliquid {NETWORK} (the pool account's value)</span><span>{h ? money(h.value) : "–"}</span></div>
         <div className="kv"><span>Float needed for every open position</span><span>{h ? money(h.need) : "–"}</span></div>
         <div className="kv total"><span>Float used</span><span>{h ? `${(used * 100).toFixed(1)}%` : "–"}</span></div>

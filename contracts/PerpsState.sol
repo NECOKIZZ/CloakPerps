@@ -10,15 +10,16 @@ import {IHyperCore} from "./core/IHyperCore.sol";
 ///         holds storage, so their layouts are the same by construction.
 abstract contract PerpsState is MarginTree {
     uint256 internal constant FIELD = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
-    /// @notice A forced close (a fired cell) accepts up to this much slippage from the mark, and never more than the
-    ///         market's gap allowance G (the safety deposit is sized for a G move past the stop).
-    uint256 public constant FORCED_SLIP_BPS = 500;
-    /// @notice The most items (fired cells, closes, opens) one batch takes: a flush costs bounded gas, however many
-    ///         orders wait. Fired cells go first.
-    uint256 public constant MAX_BATCH = 48;
-    /// @notice A batch Hyperliquid hasn't answered within this long may be expired by anyone (filled 0; a late fill
-    ///         becomes the house's, never a trader's).
+    /// @notice The house's orders (selling back what it took over) accept up to this much slippage from the mark. The
+    ///         house bears it, never a trader.
+    uint256 public constant HOUSE_SLIP_BPS = 500;
+    /// @notice The most orders one batch takes, so a flush always fits a block; the rest go in the next batch.
+    uint256 public constant MAX_BATCH = 96;
+    /// @notice An order Hyperliquid hasn't answered within this long may be given up on by anyone: a batch is taken
+    ///         back (filled 0), and the house sends a fresh order. A fill that comes later is the house's.
     uint256 public constant BATCH_TIMEOUT = 120;
+    /// @notice Marks the house's orders' cloids (the batches' use the bits below).
+    uint64 internal constant HOUSE_BIT = uint64(1) << 55;
     int64 internal constant TP_NONE_LONG = type(int64).max;
     int64 internal constant TP_NONE_SHORT = type(int64).min;
 
@@ -53,7 +54,7 @@ abstract contract PerpsState is MarginTree {
         // what the pool's Hyperliquid account holds for this market, in lots (long above zero)
         int64 netLots; // the book's positions
         int64 pendingNet; // orders waiting for a batch
-        int64 strayLots; // the house's: filled on Hyperliquid for no order (a partial or late fill), sold back next batch
+        int64 strayLots; // the house's position: fired stops it took over, and fills no order took; it sells them back
     }
 
     struct Position {
@@ -85,6 +86,7 @@ abstract contract PerpsState is MarginTree {
         int64 tpCell;
     }
 
+    /// @notice A fired cell: every position in it closed at `px`, its stop (or take-profit) price, the moment it fired.
     struct Fire {
         bool settled;
         uint64 lots;
@@ -92,23 +94,24 @@ abstract contract PerpsState is MarginTree {
         int128 funding;
     }
 
-    /// @notice Orders waiting for a batch, read from `head`: a flush takes at most MAX_BATCH of them, so a long queue
-    ///         never makes a flush too big for a block.
+    /// @notice Voluntary orders waiting for a batch, read from `head`: a flush takes at most MAX_BATCH of them.
     struct Queue {
         uint256[] opens;
         uint256[] closes;
-        bytes32[] fireCells;
-        uint32[] fireEpochs;
         uint64 openHead;
         uint64 closeHead;
-        uint64 fireHead;
+    }
+
+    /// @notice The house's order in flight, selling back its position.
+    struct HouseOrder {
+        bool active;
+        uint64 cloid;
+        uint64 sentAt;
     }
 
     struct Batch {
         uint256[] opens;
         uint256[] closes;
-        bytes32[] fireCells;
-        uint32[] fireEpochs;
         bool active;
         bool isBuy;
         uint64 sent;
@@ -137,9 +140,14 @@ abstract contract PerpsState is MarginTree {
     mapping(bytes32 => uint64) public bands;
     mapping(uint8 => Queue) internal queues;
     mapping(uint8 => Batch) internal flying;
-    /// @notice Batches expired before Hyperliquid answered, by cloid: the lots sent (above zero a buy, below a sell).
-    ///         A late answer is booked as the house's stray.
+    /// @notice Orders whose answer is still owed to the house, by cloid: the house's own, and batches given up on.
+    ///         The lots sent (above zero a buy, below a sell); an answer is taken once.
     mapping(uint64 => int64) public expired;
+    /// @notice What the house's position cost, per market: the sum of lots x price it took them at (signed like the
+    ///         position). Selling them back books the difference to the fund.
+    mapping(uint8 => int256) public houseCost;
+    mapping(uint8 => HouseOrder) public houseOrders;
+    mapping(uint8 => uint64) internal houseSeq;
 
     event MarketListed(uint8 indexed market, uint32 asset);
     event Deposited(uint256 indexed leaf, uint256 amount);
@@ -150,7 +158,8 @@ abstract contract PerpsState is MarginTree {
     event Closed(uint256 indexed commit, uint64 exitPx);
     event CellFired(bytes32 indexed cell, uint32 epoch, bool byStop, uint64 lots);
     event FireSettled(bytes32 indexed cell, uint32 epoch, uint64 px);
-    event FireRetried(bytes32 indexed cell, uint32 epoch);
+    event HouseTook(uint8 indexed market, int256 lots, uint256 px, int256 pnl);
+    event HouseOrderSent(uint8 indexed market, uint64 cloid, bool isBuy, uint64 lots, uint64 limitPx);
     event BatchSent(uint8 indexed market, uint64 cloid, bool isBuy, uint64 lots, uint64 limitPx);
     event BatchSettled(uint8 indexed market, uint64 cloid, uint64 px, uint64 filled, int64 stray);
     event BatchExpired(uint8 indexed market, uint64 cloid);

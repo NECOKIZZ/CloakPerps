@@ -4,23 +4,17 @@ pragma solidity 0.8.28;
 import {PerpsState} from "./PerpsState.sol";
 import {IHyperCore} from "./core/IHyperCore.sol";
 
-/// @notice The pool's book and batches: firing cells, sending each market's waiting orders to Hyperliquid as one net
-///         order, and settling the fill. CloakPerps runs these by delegatecall on its own storage (this contract holds
-///         none that matters, and refuses direct calls).
+/// @notice The pool's book, batches and house: firing stops, sending each market's voluntary orders to Hyperliquid as
+///         one net order, settling the fill, and the house selling back what it took over. CloakPerps runs these by
+///         delegatecall on its own storage (this contract holds none that matters, and refuses direct calls).
 ///
-///         What keeps one trader's loss from reaching another's money here:
-///         - fired cells go first in every batch, and a batch takes at most MAX_BATCH items, so no flood of orders can
-///           make a flush too big for a block or push stops behind it;
-///         - in a batch carrying fired cells, the order goes at the forced limit (mark +- min(5%, G)), and voluntary
-///           orders whose own limits are tighter wait for the next batch, so nobody's limit can stop a stop filling;
-///         - every voluntary order is checked against its own limit at the fill price: one that the price breaks is
-///           taken back (an open cancelled, a close reopened), so an entry is never worse than the limit its safety
-///           rules were proven at;
-///         - whatever Hyperliquid filled that no order took (partial fills, taken-back orders, late fills of expired
-///           batches) is the house's stray, sold back next batch: the pool's account always equals the book plus the
-///           stray, and no trader is ever given a fill they didn't ask for;
-///         - a batch Hyperliquid hasn't answered in BATCH_TIMEOUT can be expired by anyone, so a lost answer can't
-///           freeze a market.
+///         The rule behind all of it: **a trader only ever gets a price they chose.** A voluntary order fills at its
+///         limit or better, or is taken back. A stop or take-profit closes at exactly its price, the moment it fires:
+///         the house takes the position over at that price and sells it on Hyperliquid on its own lane, and whatever
+///         the market does in between (a gap, a thin book, a late keeper) is the house's, booked to the backup fund.
+///         The same house takes whatever Hyperliquid filled that no order took (a partial or late fill). So the pool's
+///         Hyperliquid account always equals the book plus the house, and no trader's position or loss ever reaches
+///         another's money: the fund rule sizes the fund for the house's worst case.
 contract PerpsBatches is PerpsState {
     address private immutable self;
 
@@ -34,34 +28,54 @@ contract PerpsBatches is PerpsState {
         _;
     }
 
-    /// @notice Fire a cell whose stop (`byStop`) or take-profit the mark has reached: its whole size closes in the next
-    ///         batch. Anyone may call it; it can't fire a cell the mark hasn't reached.
+    // ------------------------------------------------------------------------------------------------------------
+    // Stops and take-profits
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// @notice Fires a cell whose stop (`byStop`) or take-profit the mark has reached. Every position in it closes now,
+    ///         at the cell's price: its stop shifted by funding, or its take-profit. The house takes them over at that
+    ///         price and sells them on Hyperliquid at once. Anyone may call it; nobody gains by calling it early or late
+    ///         (it can't fire before the price is reached, and the price the traders get doesn't depend on when).
     function fire(bytes32 key, bool byStop) external viaPool {
         Cell storage c = cells[key];
         if (c.lots == 0) revert BadState();
-        _pokeFunding(c.market);
-        Market storage m = markets[c.market];
+        uint8 id = c.market;
+        _pokeFunding(id);
+        Market storage m = markets[id];
         int256 mark = int256(uint256(core.markPx(m.asset)));
         int256 w = int256(uint256(m.bucketWidth));
+        int256 px;
         bool reached;
         if (byStop) {
-            reached = c.long ? mark <= int256(c.stopCell) * w + m.fLong : mark >= int256(c.stopCell) * w - m.fShort;
+            px = c.long ? int256(c.stopCell) * w + m.fLong : int256(c.stopCell) * w - m.fShort;
+            reached = c.long ? mark <= px : mark >= px;
         } else {
-            reached = c.long ? (c.tpCell != TP_NONE_LONG && mark >= int256(c.tpCell) * w)
-                : (c.tpCell != TP_NONE_SHORT && mark <= int256(c.tpCell) * w);
+            px = int256(c.tpCell) * w;
+            reached = c.long ? (c.tpCell != TP_NONE_LONG && mark >= px) : (c.tpCell != TP_NONE_SHORT && mark <= px);
         }
         if (!reached) revert NotReached();
-        Queue storage q = queues[c.market];
-        q.fireCells.push(key);
-        q.fireEpochs.push(c.epoch);
-        fires[key][c.epoch].lots = c.lots;
-        emit CellFired(key, c.epoch, byStop, c.lots);
+        if (px < 1) px = 1;
+        uint64 lots = c.lots;
+        uint32 epoch = c.epoch;
+        Fire storage f = fires[key][epoch];
+        (f.settled, f.lots, f.px, f.funding) = (true, lots, uint64(uint256(px)), c.long ? m.fLong : m.fShort);
+        m.openLots -= lots;
+        m.netLots += c.long ? -int64(lots) : int64(lots);
+        _removeFromBand(id, c.long, _bandOfCell(m, c), lots);
         c.epoch++;
         c.lots = 0;
+        emit CellFired(key, epoch, byStop, lots);
+        emit FireSettled(key, epoch, uint64(uint256(px)));
+        _houseTake(id, c.long ? int256(uint256(lots)) : -int256(uint256(lots)), uint256(px));
+        _houseUnwind(id);
     }
 
-    /// @notice Sends up to MAX_BATCH of a market's waiting items (fired cells first) as one net order. Anyone may call
-    ///         it. One batch flies at a time.
+    // ------------------------------------------------------------------------------------------------------------
+    // Voluntary orders, in batches
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// @notice Sends up to MAX_BATCH of a market's waiting orders as one net order. Anyone may call it. One batch
+    ///         flies at a time. An order the mark has already passed is taken back now.
     function flush(uint8 id) external viaPool {
         Batch storage b = flying[id];
         if (b.active) revert InFlight();
@@ -70,29 +84,9 @@ contract PerpsBatches is PerpsState {
         _pokeFunding(id);
         uint64 mark = core.markPx(m.asset);
         Queue storage q = queues[id];
-        uint256 slip = m.gapBps < FORCED_SLIP_BPS ? m.gapBps : FORCED_SLIP_BPS;
-        uint64 cap = uint64(uint256(mark) * (10_000 + slip) / 10_000);
-        uint64 floor_ = uint64(uint256(mark) * (10_000 - slip) / 10_000);
         uint256 room = MAX_BATCH;
         uint256 buys;
         uint256 sells;
-
-        // Fired cells first.
-        for (uint256 n = q.fireCells.length; q.fireHead < n && room > 0; room--) {
-            uint64 i = q.fireHead++;
-            bytes32 key = q.fireCells[i];
-            b.fireCells.push(key);
-            b.fireEpochs.push(q.fireEpochs[i]);
-            uint64 lots = fires[key][q.fireEpochs[i]].lots;
-            if (cells[key].long) sells += lots; else buys += lots;
-        }
-        // The house sells back its stray.
-        int64 house = -m.strayLots;
-        if (house > 0) buys += uint64(house); else if (house < 0) sells += uint64(-house);
-        bool forced = b.fireCells.length > 0 || house != 0;
-
-        // Voluntary orders. One the mark has already passed is taken back now. In a forced batch, one whose limit is
-        // tighter than the forced limit waits for the next batch (at the back of the queue).
         uint64 buyLimit = type(uint64).max;
         uint64 sellLimit = 0;
         for (uint256 n = q.closes.length; q.closeHead < n && room > 0; room--) {
@@ -100,10 +94,6 @@ contract PerpsBatches is PerpsState {
             Position storage p = positions[commit];
             if (p.long ? mark < p.exitLimit : mark > p.exitLimit) {
                 _reopen(commit, p);
-                continue;
-            }
-            if (forced && (p.long ? p.exitLimit > floor_ : p.exitLimit < cap)) {
-                q.closes.push(commit);
                 continue;
             }
             b.closes.push(commit);
@@ -117,15 +107,11 @@ contract PerpsBatches is PerpsState {
                 _cancelOpen(commit, p);
                 continue;
             }
-            if (forced && (p.long ? p.limitPx < cap : p.limitPx > floor_)) {
-                q.opens.push(commit);
-                continue;
-            }
             b.opens.push(commit);
             if (p.long) { buys += p.lots; if (p.limitPx < buyLimit) buyLimit = p.limitPx; }
             else { sells += p.lots; if (p.limitPx > sellLimit) sellLimit = p.limitPx; }
         }
-        if (b.opens.length + b.closes.length + b.fireCells.length == 0 && house == 0) return;
+        if (b.opens.length + b.closes.length == 0) return;
 
         b.active = true;
         b.mark = mark;
@@ -140,33 +126,58 @@ contract PerpsBatches is PerpsState {
         }
         b.isBuy = buys > sells;
         b.sent = uint64(b.isBuy ? buys - sells : sells - buys);
-        uint64 limit = b.isBuy ? (forced ? cap : buyLimit) : (forced ? floor_ : sellLimit);
+        uint64 limit = b.isBuy ? buyLimit : sellLimit;
         emit BatchSent(id, cloid, b.isBuy, b.sent, limit);
         core.placeOrder(m.asset, b.isBuy, b.sent, limit, cloid);
     }
 
-    /// @notice Hyperliquid's fill of a batch (ElysiumCoreWriter's callback): `filledLots` of the order sent, at
-    ///         `avgPx`. Anything from nothing to all of it. A fill for a batch that was expired is the house's.
+    /// @notice Hyperliquid's fill of an order (ElysiumCoreWriter's callback): `filledLots` of it, at `avgPx`. A batch's
+    ///         settles the batch; the house's, or one for a batch given up on, is the house's.
     function onFill(uint64 cloid, uint64 filledLots, uint64 avgPx) external viaPool {
         if (msg.sender != address(core)) revert Unauthorized();
+        if (cloid & HOUSE_BIT != 0) _houseFill(cloid, filledLots, avgPx);
+        else _batchFill(cloid, filledLots, avgPx);
+    }
+
+    function _houseFill(uint64 cloid, uint64 filledLots, uint64 avgPx) internal {
+        uint8 id = uint8(cloid >> 56);
+        int64 out = expired[cloid]; // the house order's lots as sent (above zero a buy), answered once
+        if (out == 0) revert BadState();
+        delete expired[cloid];
+        HouseOrder storage o = houseOrders[id];
+        bool current = o.active && o.cloid == cloid;
+        if (current) o.active = false;
+        uint64 most = uint64(out > 0 ? out : -out);
+        if (filledLots > most) filledLots = most;
+        if (filledLots > 0) _houseTake(id, out > 0 ? int256(uint256(filledLots)) : -int256(uint256(filledLots)), avgPx);
+        // Keep selling back while each answer makes progress (an empty one waits for unwindHouse).
+        if (current && filledLots > 0) _houseUnwind(id);
+    }
+
+    function _batchFill(uint64 cloid, uint64 filledLots, uint64 avgPx) internal {
         uint8 id = uint8(cloid >> 56);
         Batch storage b = flying[id];
-        if (b.active && (cloid & ((1 << 56) - 1)) == markets[id].seq) {
+        if (b.active && (cloid & (HOUSE_BIT - 1)) == markets[id].seq) {
             if (filledLots > b.sent) filledLots = b.sent;
             _settle(id, filledLots > 0 ? avgPx : b.mark, filledLots);
             return;
         }
+        // A batch given up on: what did fill is the house's.
         int64 sent = expired[cloid];
         if (sent == 0) revert BadState();
         delete expired[cloid];
         uint64 most = uint64(sent > 0 ? sent : -sent);
         if (filledLots > most) filledLots = most;
-        markets[id].strayLots += sent > 0 ? int64(filledLots) : -int64(filledLots);
         emit LateFill(id, cloid, filledLots, avgPx);
+        if (filledLots > 0) {
+            _houseTake(id, sent > 0 ? int256(uint256(filledLots)) : -int256(uint256(filledLots)), avgPx);
+            _houseUnwind(id);
+        }
     }
 
-    /// @notice A batch Hyperliquid hasn't answered within BATCH_TIMEOUT settles as filled 0 (its fired cells tried
-    ///         again, its closes reopened, its opens cancelled), so the market moves on. Anyone may call it.
+    /// @notice A batch Hyperliquid hasn't answered within BATCH_TIMEOUT is taken back (filled 0: closes reopened, opens
+    ///         cancelled and refunded), so the market moves on. Anyone may call it. A fill that comes later is the
+    ///         house's.
     function expireBatch(uint8 id) external viaPool {
         Batch storage b = flying[id];
         if (!b.active || block.timestamp < uint256(b.sentAt) + BATCH_TIMEOUT) revert BadState();
@@ -177,73 +188,85 @@ contract PerpsBatches is PerpsState {
         _settle(id, b.mark, 0);
     }
 
+    /// @notice Sends the house's position back to Hyperliquid if no order of its is out, or if the one out hasn't been
+    ///         answered within BATCH_TIMEOUT (its fill, if it comes, still counts). Anyone may call it.
+    function unwindHouse(uint8 id) external viaPool {
+        HouseOrder storage o = houseOrders[id];
+        if (o.active && block.timestamp >= uint256(o.sentAt) + BATCH_TIMEOUT) o.active = false;
+        _houseUnwind(id);
+    }
+
     /// @dev Settles a batch of which `filled` lots of the net order filled, at `px`. The side that didn't need
     ///      Hyperliquid crosses inside the pool; the net side has what crossed plus what filled. Room goes to whole
-    ///      items in turn: fired cells, then closes, then opens. An item that doesn't fit, or whose own limit `px`
-    ///      breaks, is taken back: a fire tried again, a close reopened, an open cancelled (deposit and fee refunded).
-    ///      Whatever Hyperliquid did that the book's items didn't take is the house's stray.
+    ///      orders in turn, closes first. An order that doesn't fit, or whose own limit `px` breaks, is taken back.
+    ///      Whatever Hyperliquid did that the orders didn't take is the house's.
     function _settle(uint8 id, uint64 px, uint64 filled) internal {
-        Market storage m = markets[id];
         Batch storage b = flying[id];
-        uint64 roomBuy = b.sent == 0 || !b.isBuy ? b.buys : b.sells + filled;
-        uint64 roomSell = b.sent == 0 || b.isBuy ? b.sells : b.buys + filled;
-        int256 book; // lots the book's items bought, less those they sold
-
-        for (uint256 i; i < b.fireCells.length; i++) {
-            bytes32 key = b.fireCells[i];
-            Fire storage f = fires[key][b.fireEpochs[i]];
-            bool buy = !cells[key].long;
-            if (buy ? f.lots > roomBuy : f.lots > roomSell) {
-                queues[id].fireCells.push(key);
-                queues[id].fireEpochs.push(b.fireEpochs[i]);
-                emit FireRetried(key, b.fireEpochs[i]);
-                continue;
-            }
-            if (buy) roomBuy -= f.lots; else roomSell -= f.lots;
-            book += buy ? int256(uint256(f.lots)) : -int256(uint256(f.lots));
-            f.settled = true;
-            f.px = px;
-            f.funding = buy ? m.fShort : m.fLong;
-            m.openLots -= f.lots;
-            m.netLots += buy ? int64(f.lots) : -int64(f.lots);
-            Cell storage cell = cells[key];
-            _removeFromBand(id, cell.long, _bandOfCell(m, cell), f.lots);
-            emit FireSettled(key, b.fireEpochs[i], px);
+        Room memory r;
+        r.buy = b.sent == 0 || !b.isBuy ? b.buys : b.sells + filled;
+        r.sell = b.sent == 0 || b.isBuy ? b.sells : b.buys + filled;
+        _settleCloses(id, px, r);
+        _settleOpens(id, px, r);
+        int256 hl = b.sent == 0 ? int256(0) : (b.isBuy ? int256(uint256(filled)) : -int256(uint256(filled)));
+        emit BatchSettled(id, (uint64(id) << 56) | markets[id].seq, px, filled, int64(hl - r.book));
+        delete flying[id];
+        if (hl != r.book) {
+            _houseTake(id, hl - r.book, px);
+            _houseUnwind(id);
         }
-        for (uint256 i; i < b.closes.length; i++) {
-            Position storage p = positions[b.closes[i]];
-            bool buy = !p.long;
-            // A long's close sells at the limit or above; a short's buys at the limit or below.
-            if ((buy ? p.lots > roomBuy : p.lots > roomSell) || (p.long ? px < p.exitLimit : px > p.exitLimit)) {
-                _reopen(b.closes[i], p);
+    }
+
+    /// @dev What's left to fill on each side, and what the orders took (bought less sold, in lots).
+    struct Room {
+        uint64 buy;
+        uint64 sell;
+        int256 book;
+    }
+
+    /// @dev Whether an order of `lots` on `buy`'s side fits, and takes it if so.
+    function _fits(Room memory r, bool buy, uint64 lots) internal pure returns (bool) {
+        if (buy ? lots > r.buy : lots > r.sell) return false;
+        if (buy) r.buy -= lots; else r.sell -= lots;
+        r.book += buy ? int256(uint256(lots)) : -int256(uint256(lots));
+        return true;
+    }
+
+    function _settleCloses(uint8 id, uint64 px, Room memory r) internal {
+        Market storage m = markets[id];
+        uint256[] storage closes = flying[id].closes;
+        for (uint256 i; i < closes.length; i++) {
+            Position storage p = positions[closes[i]];
+            // A long's close sells at its limit or above; a short's buys at its limit or below.
+            if ((p.long ? px < p.exitLimit : px > p.exitLimit) || !_fits(r, !p.long, p.lots)) {
+                _reopen(closes[i], p);
                 continue;
             }
-            if (buy) roomBuy -= p.lots; else roomSell -= p.lots;
-            book += buy ? int256(uint256(p.lots)) : -int256(uint256(p.lots));
             p.state = CLOSED;
             p.exitPx = px;
             p.fundingClose = p.long ? m.fLong : m.fShort;
             m.openLots -= p.lots;
-            m.netLots += buy ? int64(p.lots) : -int64(p.lots);
+            m.netLots += p.long ? -int64(p.lots) : int64(p.lots);
             _removeFromBand(id, p.long, p.band, p.lots);
-            emit Closed(b.closes[i], px);
+            emit Closed(closes[i], px);
         }
-        for (uint256 i; i < b.opens.length; i++) {
-            uint256 commit = b.opens[i];
+    }
+
+    function _settleOpens(uint8 id, uint64 px, Room memory r) internal {
+        Market storage m = markets[id];
+        uint256[] storage opens = flying[id].opens;
+        for (uint256 i; i < opens.length; i++) {
+            uint256 commit = opens[i];
             Position storage p = positions[commit];
-            bool buy = p.long;
-            // A long opens at its limit or below; a short at its limit or above (its safety rules were proven there).
-            if ((buy ? p.lots > roomBuy : p.lots > roomSell) || (p.long ? px > p.limitPx : px < p.limitPx)) {
+            // A long opens at its limit or below, a short at its limit or above: where its rules were proven.
+            if ((p.long ? px > p.limitPx : px < p.limitPx) || !_fits(r, p.long, p.lots)) {
                 _cancelOpen(commit, p);
                 continue;
             }
-            if (buy) roomBuy -= p.lots; else roomSell -= p.lots;
-            book += buy ? int256(uint256(p.lots)) : -int256(uint256(p.lots));
             p.state = OPEN;
             p.entryPx = px;
             p.fundingOpen = p.long ? m.fLong : m.fShort;
-            m.pendingNet -= buy ? int64(p.lots) : -int64(p.lots);
-            m.netLots += buy ? int64(p.lots) : -int64(p.lots);
+            m.pendingNet -= p.long ? int64(p.lots) : -int64(p.lots);
+            m.netLots += p.long ? int64(p.lots) : -int64(p.lots);
             bytes32 key = _cellOf(id, p);
             Cell storage cell = cells[key];
             cell.lots += p.lots;
@@ -259,12 +282,58 @@ contract PerpsBatches is PerpsState {
             fund += int256(uint256(p.openFee));
             emit Opened(commit, key, p.epoch, px);
         }
-        // The pool's account moved by what Hyperliquid filled; the book by what its items took. The difference is the
-        // house's: account = book + stray, always.
-        int256 hl = b.sent == 0 ? int256(0) : (b.isBuy ? int256(uint256(filled)) : -int256(uint256(filled)));
-        m.strayLots += int64(hl - book);
-        emit BatchSettled(id, (uint64(id) << 56) | m.seq, px, filled, m.strayLots);
-        delete flying[id];
+    }
+
+    // ------------------------------------------------------------------------------------------------------------
+    // The house
+    // ------------------------------------------------------------------------------------------------------------
+
+    /// @dev The house's position changes by `q` lots (signed) at `px`. Adding to it adds to its cost; reducing it books
+    ///      the difference from what those lots cost to the fund; going past zero starts the other side at `px`.
+    function _houseTake(uint8 id, int256 q, uint256 px) internal {
+        if (q == 0) return;
+        Market storage m = markets[id];
+        int256 h = m.strayLots;
+        int256 cost = houseCost[id];
+        int256 p = int256(px);
+        int256 pnl;
+        if (h == 0 || (h > 0) == (q > 0)) {
+            cost += q * p;
+            h += q;
+        } else {
+            int256 r = (q > 0 ? q : -q) <= (h > 0 ? h : -h) ? q : -h; // the part that reduces
+            // pnl, in usd6 x K: r x (average cost - px). Rounded down: the fund never books a cent it didn't make.
+            pnl = r * cost / h - r * p;
+            cost = cost * (h + r) / h;
+            h += r;
+            if (q != r) {
+                cost = (q - r) * p;
+                h = q - r;
+            }
+            fund += _floorDiv(pnl, int256(uint256(m.K)));
+        }
+        m.strayLots = int64(h);
+        houseCost[id] = cost;
+        emit HouseTook(id, q, px, pnl);
+    }
+
+    /// @dev Sends the house's whole position to Hyperliquid (immediate-or-cancel, HOUSE_SLIP_BPS from the mark), unless
+    ///      an order of its is already out or there's no fresh mark (then unwindHouse, by anyone, sends it later).
+    function _houseUnwind(uint8 id) internal {
+        Market storage m = markets[id];
+        HouseOrder storage o = houseOrders[id];
+        int64 h = m.strayLots;
+        if (o.active || h == 0) return;
+        uint64 mark;
+        try core.markPx(m.asset) returns (uint64 v) { mark = v; } catch { return; }
+        bool isBuy = h < 0;
+        uint64 lots = uint64(isBuy ? -h : h);
+        uint64 limit = uint64(uint256(mark) * (isBuy ? 10_000 + HOUSE_SLIP_BPS : 10_000 - HOUSE_SLIP_BPS) / 10_000);
+        uint64 cloid = (uint64(id) << 56) | HOUSE_BIT | ++houseSeq[id];
+        (o.active, o.cloid, o.sentAt) = (true, cloid, uint64(block.timestamp));
+        expired[cloid] = isBuy ? int64(lots) : -int64(lots);
+        emit HouseOrderSent(id, cloid, isBuy, lots, limit);
+        core.placeOrder(m.asset, isBuy, lots, limit, cloid);
     }
 
     /// @notice The book cell of a position opening now: its stop shifted by its side's funding total, and its

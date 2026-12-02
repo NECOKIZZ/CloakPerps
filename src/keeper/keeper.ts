@@ -3,8 +3,9 @@
  *   1. feeds the pool's Hyperliquid adapter: marks and funding (and, on a real account, the account's value);
  *   2. places every order the pool asked for on Hyperliquid and reports the fill (keeper mode, ElysiumCoreWriter's
  *      shape: the contract emits an intent, the keeper's trade-only agent key places it, the result comes back);
- *   3. fires every book cell the price has reached;
- *   4. flushes every market with orders waiting.
+ *   3. fires every book cell the price has reached (each closes at its price at once, and the house sells it);
+ *   4. flushes every market with orders waiting, expires a batch Hyperliquid never answered, and keeps the house
+ *      selling back whatever it holds.
  * Anyone can run 3 and 4; 1 and 2 need the adapter's keeper (or the mock's feeder) key.
  */
 import type { Address, Hex, PublicClient, WalletClient } from "viem";
@@ -246,9 +247,10 @@ export class Keeper {
       }
     }
     const flushed: number[] = [];
+    let sent = fired.length > 0;
     const now = (await this.pub.getBlock({ blockTag: "latest" })).timestamp;
     for (const m of this.dep.markets) {
-      let [opens, closes, fires, inFlight] = await this.read<readonly [bigint, bigint, bigint, boolean]>(this.dep.pool, POOL, "pending", [m.id]);
+      let [opens, closes, house, inFlight] = await this.read<readonly [bigint, bigint, bigint, boolean]>(this.dep.pool, POOL, "pending", [m.id]);
       if (inFlight) {
         // A batch Hyperliquid never answered (a lost report): expire it so the market moves on.
         const since = await this.read<bigint>(this.dep.pool, POOL, "inFlightSince", [m.id]);
@@ -256,23 +258,34 @@ export class Keeper {
           try {
             await this.write(this.dep.pool, POOL, "expireBatch", [m.id]);
             inFlight = false;
-            [opens, closes, fires] = await this.read<readonly [bigint, bigint, bigint, boolean]>(this.dep.pool, POOL, "pending", [m.id]);
+            [opens, closes, house] = await this.read<readonly [bigint, bigint, bigint, boolean]>(this.dep.pool, POOL, "pending", [m.id]);
           } catch {
             // Someone else expired it, or the answer just came.
           }
         }
       }
-      if (!inFlight && opens + closes + fires > 0n) {
+      if (!inFlight && opens + closes > 0n) {
         try {
           await this.write(this.dep.pool, POOL, "flush", [m.id]);
           flushed.push(m.id);
+          sent = true;
         } catch {
           // A stale mark, most likely: the next feed fixes it.
         }
       }
+      // The house's position, with no order out (or one unanswered for too long): send it again.
+      const [active, , sentAt] = await this.read<readonly [boolean, bigint, bigint]>(this.dep.pool, POOL, "houseOrders", [m.id]);
+      if (house > 0n || (active && now >= sentAt + BATCH_TIMEOUT)) {
+        try {
+          await this.write(this.dep.pool, POOL, "unwindHouse", [m.id]);
+          sent = true;
+        } catch {
+          // No fresh mark yet: the next tick tries again.
+        }
+      }
     }
-    // Orders a flush just asked for go out now, not a tick later.
-    if (flushed.length) orders.push(...(await this.orders().catch(() => [] as TickReport["orders"])));
+    // Orders just asked for (fires, flushes, the house) go out now, not a tick later.
+    if (sent) orders.push(...(await this.orders().catch(() => [] as TickReport["orders"])));
     return { fed, orders, fired, flushed };
   }
 }

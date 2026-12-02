@@ -233,13 +233,20 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
     // The book and batches: PerpsBatches, by delegatecall
     // ------------------------------------------------------------------------------------------------------------
 
-    /// @notice Fire a cell whose stop (`byStop`) or take-profit the mark has reached. Anyone may call it.
+    /// @notice Fires a cell whose stop (`byStop`) or take-profit the mark has reached: every position in it closes at
+    ///         exactly the cell's price, and the house sells them on Hyperliquid. Anyone may call it.
     function fire(bytes32, bool) external {
         _delegate();
     }
 
-    /// @notice Sends up to MAX_BATCH of a market's waiting items (fired cells first) as one net order. Anyone.
+    /// @notice Sends up to MAX_BATCH of a market's waiting orders as one net order. Anyone.
     function flush(uint8) external {
+        _delegate();
+    }
+
+    /// @notice Sends the house's position to Hyperliquid if no order of its is out (or the one out went unanswered
+    ///         for BATCH_TIMEOUT). Anyone.
+    function unwindHouse(uint8) external {
         _delegate();
     }
 
@@ -306,12 +313,13 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
         _pokeFunding(id);
     }
 
-    /// @notice What a market's queue holds, and whether a batch is in flight: what a keeper needs to know to flush.
-    ///         A house stray to sell back counts as an order.
-    function pending(uint8 id) external view returns (uint256 opens, uint256 closes, uint256 fireCount, bool inFlight) {
+    /// @notice What a market's queue holds, whether a batch is in flight, and the house's position waiting for an
+    ///         order (none out): what a keeper needs to know to flush or unwind.
+    function pending(uint8 id) external view returns (uint256 opens, uint256 closes, uint256 houseWaiting, bool inFlight) {
         Queue storage q = queues[id];
-        uint256 fs = q.fireCells.length - q.fireHead + (markets[id].strayLots != 0 ? 1 : 0);
-        return (q.opens.length - q.openHead, q.closes.length - q.closeHead, fs, flying[id].active);
+        int64 h = markets[id].strayLots;
+        uint256 house = houseOrders[id].active ? 0 : uint256(int256(h < 0 ? -h : h));
+        return (q.opens.length - q.openHead, q.closes.length - q.closeHead, house, flying[id].active);
     }
 
     /// @notice When the batch in flight was sent (0 if none): a keeper expires it after BATCH_TIMEOUT.
@@ -328,7 +336,9 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
     // Claims
     // ------------------------------------------------------------------------------------------------------------
 
-    /// @notice What a position's claim gets: (gain, loss) on its deposit, usd6, and the close fee in it.
+    /// @notice What a position's claim gets: (gain, loss) on its deposit, usd6, and the close fee in it. A fired
+    ///         position's exit is its cell's price (its stop shifted by funding, or its take-profit), whatever
+    ///         Hyperliquid's fill for the house was.
     function outcomeOf(uint256 commit) public view returns (uint256 gain, uint256 loss, uint256 closeFee) {
         Position storage p = positions[commit];
         if (p.state == CANCELLED) return (p.openFee, 0, 0);
@@ -338,7 +348,6 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
             (exitPx, fClose) = (p.exitPx, p.fundingClose);
         } else if (p.state == OPEN && cells[p.cell].epoch > p.epoch) {
             Fire storage f = fires[p.cell][p.epoch];
-            if (!f.settled) revert BadState();
             (exitPx, fClose) = (f.px, f.funding);
         } else {
             revert BadState();
@@ -355,9 +364,9 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
     }
 
     /// @notice A closed (or fired, or cancelled) position becomes a new margin note: deposit + gain - loss, never less
-    ///         than zero. Its owner only (the proof). A loss past the deposit (`deficit`, worked out by the proof from
-    ///         the private deposit) pays nobody: it's the hole the gap left in the pool's Hyperliquid account,
-    ///         recorded against the backup fund. Below zero, the fund stops every market from opening.
+    ///         than zero. Its owner only (the proof). A stop's loss is at most its proven share of the deposit (at most
+    ///         80%), so a deficit never arises from a stop; if one did (`deficit`, worked out by the proof from the
+    ///         private deposit), it pays nobody, and is recorded against the backup fund.
     function claim(Proof calldata pr, uint256 commit, uint256 deficit, uint256 newCommit, bytes calldata memo) external {
         Position storage p = positions[commit];
         (uint256 gain, uint256 loss, uint256 closeFee) = outcomeOf(commit);

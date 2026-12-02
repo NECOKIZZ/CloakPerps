@@ -82,12 +82,12 @@ test("a long and a short net out, a stop fires, both claim and withdraw", { time
   assert.ok((await env.read<bigint>(env.dep.pool, POOL, "fund")) > 0n, "fees went to the backup fund");
 });
 
-test("a take-profit fires, and a gap past a stop is paid by the fund", { timeout: 300_000 }, async () => {
+test("a take-profit fires, and a crash through a stop still closes at the stop: the fund takes the gap", { timeout: 300_000 }, async () => {
   const env = await setup();
   const alice = await env.trader(env.alice);
   await alice.deposit(usd(5_000));
   const p1 = await alice.open({ market: 0n, side: 1n, lots: 1000n, limitPx: usd(60_100), stopPx: usd(58_000), tpPx: usd(61_000) });
-  // 10x long, stop $59,000: the deposit covers the stop plus a 5% gap, not a 20% crash.
+  // 10x long, stop $59,000 (its book cell's edge is $59,100: stops round toward the entry, firing a little early).
   const p2 = await alice.open({ market: 0n, side: 1n, lots: 1000n, limitPx: usd(60_100), stopPx: usd(59_000), tpPx: 0n });
   await env.flush();
 
@@ -97,16 +97,19 @@ test("a take-profit fires, and a gap past a stop is paid by the fund", { timeout
   const won = await alice.claim(p1);
   assert.ok(won.gain > 0n && won.loss === 0n);
 
-  // A crash straight through the stop: the mock fills the forced close 4% below the mark.
+  // A crash straight through the stop: the house's sale fills 4% below a mark already 20% down. Alice still closes at
+  // her stop; the house takes the gap.
   await env.as(env.dep.core, CORE, "setMark", [0, usd(48_000)]);
   await env.as(env.dep.core, CORE, "setSlip", [400]);
-  await env.as(env.dep.pool, POOL, "fire", [(await alice.read<readonly unknown[]>("positions", [p2.commit]))[14], true]);
-  await env.flush();
   const fundBefore = await env.read<bigint>(env.dep.pool, POOL, "fund");
+  await env.as(env.dep.pool, POOL, "fire", [(await alice.read<readonly unknown[]>("positions", [p2.commit]))[14], true]);
   const lost = await alice.claim(p2);
-  assert.ok(lost.deficit > 0n, "the deposit couldn't cover a 20% gap");
-  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1000n, usd(46_080)]);
-  assert.equal(await env.read<bigint>(env.dep.pool, POOL, "fund"), fundBefore + closeFee - lost.deficit);
+  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1000n, usd(59_100)]);
+  const entry = (await alice.read<readonly unknown[]>("positions", [p2.commit]))[9] as bigint;
+  assert.equal(lost.loss, 1000n * (entry - usd(59_100)) / 10_000n + closeFee, "the loss at her stop, exactly");
+  assert.equal(lost.deficit, 0n);
+  const fundAfter = await env.read<bigint>(env.dep.pool, POOL, "fund");
+  assert.equal(fundAfter, fundBefore + closeFee - 1000n * (usd(59_100) - usd(46_080)) / 10_000n, "the gap is the house's");
 });
 
 test("a new device finds every note and position again from the memos, and only its owner's", { timeout: 300_000 }, async () => {

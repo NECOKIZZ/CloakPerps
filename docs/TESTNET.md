@@ -92,8 +92,9 @@ link to the account on Hyperliquid's explorer. The pool refuses new opens itself
 - **Float rule**: the Hyperliquid account must be worth at least 20% of the pool's net position (`floatBps`, 2000).
   If testers pile into one side, top the account up from Hyperliquid's faucet. The owner can change the ratio with
   `setFloatBps`.
-- **Backup fund rule**: for each market, the fund must cover the worst gap past a band of stops (per market:
-  `bandWidth`, `gapLossBps` in `src/deploy/markets.ts`). Fees grow the fund; deficits shrink it.
+- **Backup fund rule**: for each market, the fund must cover the house selling a band of stops into the worst 5-second
+  move on record (per market: `bandWidth`, `gapLossBps` in `src/deploy/markets.ts`). Fees grow the fund; the house's
+  results move it.
 
 Partial fills are handled: if Hyperliquid fills only part of a batch, whole orders are filled in turn (fires first,
 then closes, then opens) and the rest wait for the next batch. Anything left on the pool's side is sold back in the
@@ -176,8 +177,8 @@ wallet owns a position. Everything here is on testnets: the money is fake and fr
 1. **Deposit**: click **Get 10,000 test USDC**, then deposit some. It becomes a private note: the chain sees a deposit
    but not which notes you spend later.
 2. **Pick a market**, side, size and leverage (up to 10×).
-3. Every position gets an automatic **stop** before you could lose more than your deposit. You can add a
-   **take-profit**.
+3. Every position gets an automatic **stop**, where you'd lose at most 80% of your deposit. When the price reaches
+   it, you close at exactly that price, even in a fast market. You can add a **take-profit**, honoured the same way.
 4. **Place order**. Orders are batched with everyone else's; the pool trades the net amount on Hyperliquid testnet
    within a few seconds.
 5. Positions don't expire. Funding is charged or paid hourly at Hyperliquid's rate.

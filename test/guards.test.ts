@@ -55,18 +55,19 @@ test("a partial fill: whole orders in turn, the rest refunded, the sliver the ho
   assert.equal(await c.state(pc), STATE.CANCELLED);
   const m = await env.read<readonly unknown[]>(env.dep.pool, POOL, "markets", [0]);
   assert.equal(m[18], 1000n, "the book holds 1000 lots");
-  assert.equal(m[20], 800n, "the house holds the other 800 filled");
-  assert.equal((await env.read<readonly bigint[]>(env.dep.core, CORE, "assets", [0]))[3], 1800n);
+  // The house took the other 800 filled and sold them straight back, each answer 60% of what it sent, down to one lot.
+  assert.equal(m[20], 1n, "the house holds what's left");
+  assert.equal((await env.read<readonly bigint[]>(env.dep.core, CORE, "assets", [0]))[3], 1001n, "Hyperliquid = book + house");
 
   // The cancelled get everything back, fee included.
   await b.claim(pb);
   assert.equal(b.balance(), usd(10_000));
 
-  // The next batch sells the house's 800 back.
+  // An answer that fills nothing stops the chain; anyone (the keeper each tick) sends it again.
   await env.as(env.dep.core, CORE, "setFillShare", [10_000]);
   const pending = await env.read<readonly [bigint, bigint, bigint, boolean]>(env.dep.pool, POOL, "pending", [0]);
-  assert.equal(pending[2], 1n, "the stray counts as an order to flush");
-  await env.as(env.dep.pool, POOL, "flush", [0]);
+  assert.equal(pending[2], 1n, "the house's lot waits for an order");
+  await env.as(env.dep.pool, POOL, "unwindHouse", [0]);
   assert.equal((await env.read<readonly unknown[]>(env.dep.pool, POOL, "markets", [0]))[20], 0n);
   assert.equal((await env.read<readonly bigint[]>(env.dep.core, CORE, "assets", [0]))[3], 1000n, "Hyperliquid matches the book again");
 });
@@ -85,12 +86,11 @@ test("the float rule: no open the pool's Hyperliquid account couldn't margin", {
 test("the backup fund rule: no open a gap through its stop band could make the fund pay more than it has", { timeout: 300_000 }, async () => {
   const env = await setup({ fundSeed: 0n });
   const a = await env.trader(env.alice);
-  // ETH loses up to 6.5% beyond a worst-placed deposit in its worst 5 seconds: an empty fund can't cover that.
+  // The house takes every stop at its price: ETH can move 11.5% in its worst 5 seconds, and an empty fund can't cover
+  // the house selling into that.
   await assert.rejects(a.open({ market: 1n, side: 1n, lots: 1000n, limitPx: usd(1_652), stopPx: usd(1_560), tpPx: 0n }), /FundShort/);
-  // SOL's G (8%) already covers its worst 5 seconds since 2023: nothing for the fund to cover.
-  const sol = await a.open({ market: 2n, side: 1n, lots: 1000n, limitPx: usd(70.1), stopPx: usd(66), tpPx: 0n });
-  assert.equal(await a.state(sol), STATE.PENDING_OPEN);
-  // With $2,000 in the fund, an ETH position of $1,650 opens (6.5% of it is $107).
+  await assert.rejects(a.open({ market: 2n, side: 1n, lots: 1000n, limitPx: usd(70.1), stopPx: usd(66), tpPx: 0n }), /FundShort/);
+  // With $2,000 in the fund, an ETH position of $1,650 opens (11.5% of it is $190).
   await a.mintTestUsdc(usd(2_000));
   await env.as(env.dep.usdc, artifact(ARTIFACTS.TestUSDC).abi, "mint", [env.admin.account.address, usd(2_000)]);
   await env.as(env.dep.usdc, artifact(ARTIFACTS.TestUSDC).abi, "approve", [env.dep.pool, usd(2_000)]);

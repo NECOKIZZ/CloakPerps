@@ -101,13 +101,13 @@ test("an unanswered batch expires, and a late fill is the house's, never a trade
   await alice.claim(p);
   assert.equal(alice.balance(), usd(10_000), "deposit and fee refunded in full");
 
-  // The answer arrives late: Hyperliquid did fill it. The house holds it, not Alice, and sells it back.
+  // The answer arrives late: Hyperliquid did fill it. The house takes it, not Alice, and sells it straight back.
   await env.as(env.dep.core, CORE, "setDeferred", [false]);
-  await env.as(env.dep.core, CORE, "deliver");
-  assert.equal((await env.market())[20], 1664n, "the late fill is the house's stray");
-  await env.matched();
-  await env.flush();
-  assert.equal((await env.market())[20], 0n, "sold back");
+  const { ev: late } = await env.as(env.dep.core, CORE, "deliver");
+  assert.ok(late.some((e) => e.eventName === "LateFill"));
+  assert.ok(late.some((e) => e.eventName === "HouseOrderSent"), "the house sold it back at once");
+  assert.equal((await env.market())[20], 0n, "the house holds nothing");
+  assert.equal(alice.balance(), usd(10_000), "Alice is untouched");
   await env.matched();
 
   // Fills come only from the core, and the batch half of the pool refuses direct calls.
@@ -115,54 +115,63 @@ test("an unanswered batch expires, and a late fill is the house's, never a trade
   await assert.rejects(env.as(env.dep.batches!, BATCHES, "flush", [0], env.bob), /Unauthorized|reverted/);
 });
 
-test("an order with a tight limit can't hold back a stop", { timeout: 300_000 }, async () => {
+test("a stop closes at exactly its price, whatever the book does, and nobody's order can hold it back", { timeout: 300_000 }, async () => {
   const env = await setup();
   const alice = await env.trader(env.alice);
   const bob = await env.trader(env.bob);
   const p = await alice.open(long(1664n));
   await env.flush();
+  const fund0 = await env.read<bigint>(env.dep.pool, POOL, "fund");
 
-  // The price drops through Alice's stop. Hyperliquid's book is thin: sells fill 1% under the mark.
+  // The price drops through Alice's $57,000 stop. Hyperliquid's book is thin: sells fill 1% under the mark.
   await env.mark(56_900);
   await env.as(env.dep.core, CORE, "setSlip", [100]);
-  await env.as(env.dep.pool, POOL, "fire", [await env.cellOf(p.commit), true], env.carol);
-  // Bob queues a short that only sells at $56,800 or more. Sent in the same order, it would make the whole batch
-  // refuse the $56,331 fill, and Alice's stop would miss, batch after batch, while the price falls.
+  // Bob queues a short that only sells at $56,800 or more: his own order, in his own batch.
   const b = await bob.open(short(664n, 56_800, 59_000));
-  const ev = await env.flush();
-  assert.ok(ev.some((e) => e.eventName === "FireSettled"), "the stop filled");
-  const sent = ev.find((e) => e.eventName === "BatchSent")!.args as { lots: bigint; limitPx: bigint };
-  assert.equal(sent.lots, 1664n, "Bob's order wasn't in it");
-  assert.equal(await bob.state(b), STATE.PENDING_OPEN, "it waits for the next batch instead");
+  const { ev } = await env.as(env.dep.pool, POOL, "fire", [await env.cellOf(p.commit), true], env.carol);
+  assert.ok(ev.some((e) => e.eventName === "FireSettled"), "closed the moment it fired, no batch needed");
+  const settled = ev.find((e) => e.eventName === "FireSettled")!.args as { px: bigint };
+  assert.equal(settled.px, usd(57_000), "at exactly the stop");
+  const sold = ev.find((e) => e.eventName === "HouseOrderSent")!.args as { lots: bigint; isBuy: boolean };
+  assert.equal(sold.lots, 1664n);
+  assert.equal(sold.isBuy, false, "the house sold it on Hyperliquid at once");
+
+  // Alice's result is her stop, to the cent: the $669 the thin book cost is the house's.
   const out = await alice.claim(p);
-  assert.equal(out.deficit, 0n, "a stop filled in time stays inside the deposit");
+  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, usd(57_000)]);
+  assert.equal(out.loss, 1664n * usd(3_000) / 10_000n + closeFee);
+  assert.equal(out.deficit, 0n);
+  const fund1 = await env.read<bigint>(env.dep.pool, POOL, "fund");
+  assert.equal(fund1, fund0 + closeFee - 1664n * (usd(57_000) - usd(56_331)) / 10_000n, "the house's slippage, in the fund");
+
+  // Bob's own order: his limit isn't met by the book, so it's taken back, and only his.
+  await env.flush();
+  assert.equal(await bob.state(b), STATE.CANCELLED);
   await env.matched();
 });
 
-test("a gap past the deposit (a late stop) costs the fund, never another trader", { timeout: 300_000 }, async () => {
+test("a late stop (keepers down, a crash) still closes at its price: the fund pays the gap, never another trader", { timeout: 300_000 }, async () => {
   const env = await setup({ fundSeed: usd(1_500) });
   const alice = await env.trader(env.alice);
   const bob = await env.trader(env.bob);
   const carol = await env.trader(env.carol);
-  const fund0 = await env.read<bigint>(env.dep.pool, POOL, "fund");
   const a = await alice.open(long(1664n));
   const b = await bob.open(short(1664n));
   await env.flush(); // they cross inside the pool at the mark
   const bobEntry = (await env.read<readonly unknown[]>(env.dep.pool, POOL, "positions", [b.commit]))[9] as bigint;
   assert.equal(bobEntry, usd(60_000));
+  const fund0 = await env.read<bigint>(env.dep.pool, POOL, "fund");
 
   // Nobody fires Alice's $57,000 stop (keepers down) until the price is at $40,000, and the fill is 2% worse.
   await env.mark(40_000);
   await env.as(env.dep.core, CORE, "setSlip", [200]);
   await env.as(env.dep.pool, POOL, "fire", [await env.cellOf(a.commit), true], env.carol);
-  await env.flush();
   const lost = await alice.claim(a);
-  assert.equal(lost.out, 0n, "Alice loses her whole deposit");
-  assert.ok(lost.deficit > 0n, "and the gap went past it");
-  // The fund took both open fees and Alice's close fee, and records the hole: nothing else.
-  const feeAt = (px: number) => env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, usd(px)]);
+  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, usd(57_000)]);
+  assert.equal(lost.loss, 1664n * usd(3_000) / 10_000n + closeFee, "Alice loses what her stop said, not a cent more");
+  assert.ok(lost.out > 0n && lost.deficit === 0n, "and keeps the rest of her deposit");
   const fund1 = await env.read<bigint>(env.dep.pool, POOL, "fund");
-  assert.equal(fund1, fund0 + await feeAt(60_100) + await feeAt(59_900) + await feeAt(39_200) - lost.deficit, "the hole is recorded against the fund");
+  assert.equal(fund1, fund0 + closeFee - 1664n * (usd(57_000) - usd(39_200)) / 10_000n, "the house took the gap");
   assert.ok(fund1 < 0n, "more than the fund held");
 
   // With the fund below zero, nothing new opens, but nothing that exists is touched.
@@ -173,7 +182,7 @@ test("a gap past the deposit (a late stop) costs the fund, never another trader"
   const bobExit = (await env.read<readonly unknown[]>(env.dep.pool, POOL, "positions", [b.commit]))[11] as bigint;
   const won = await bob.claim(b);
   const expect = 1664n * (bobEntry - bobExit) / 10_000n - await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, bobExit]);
-  assert.equal(won.gain, expect, "Bob's gain is his own move, nothing taken off for Alice's gap");
+  assert.equal(won.gain, expect, "Bob's gain is his own move, nothing taken off for Alice's stop");
   assert.equal(won.out, b.deposit + expect);
   // Everyone without a part in Alice's position withdraws everything.
   assert.equal(await carol.withdrawAll(), usd(10_000));
@@ -182,22 +191,22 @@ test("a gap past the deposit (a late stop) costs the fund, never another trader"
   await env.matched();
 });
 
-test("a flood of orders can't push a stop back or make a flush too big for a block", { timeout: 600_000 }, async () => {
+test("a flood of orders is just orders: a stop doesn't wait for them, and each flush fits a block", { timeout: 600_000 }, async () => {
   const env = await setup();
   const alice = await env.trader(env.alice);
   const bob = await env.trader(env.bob, usd(50_000));
   const p = await alice.open(long(1664n));
   await env.flush();
 
-  // Bob queues 52 tiny orders, then the price falls through Alice's stop.
-  for (let i = 0; i < 52; i++) await bob.open({ market: 0n, side: 1n, lots: 10n, limitPx: usd(60_100), stopPx: usd(50_000), tpPx: 0n });
+  // Bob queues 100 small orders, then the price falls through Alice's stop.
+  for (let i = 0; i < 100; i++) await bob.open({ market: 0n, side: 1n, lots: 10n, limitPx: usd(60_100), stopPx: usd(50_000), tpPx: 0n });
   await env.mark(56_900);
   await env.as(env.dep.pool, POOL, "fire", [await env.cellOf(p.commit), true], env.carol);
-  const { r, ev } = await env.as(env.dep.pool, POOL, "flush", [0]);
-  assert.ok(ev.some((e) => e.eventName === "FireSettled"), "the stop went in the first batch, ahead of the flood");
+  assert.ok(await alice.claimable(p), "Alice's stop closed at once, with 100 orders queued");
+  const { r } = await env.as(env.dep.pool, POOL, "flush", [0]);
   const [opens] = await env.read<readonly [bigint, bigint, bigint, boolean]>(env.dep.pool, POOL, "pending", [0]);
-  assert.equal(opens, 52n - 47n, "one batch takes at most 48 items");
-  assert.ok(r.gasUsed < 12_000_000n, `a full batch fits a block easily (${r.gasUsed} gas)`);
+  assert.equal(opens, 100n - 96n, "a batch takes up to 96 orders; the rest go next");
+  assert.ok(r.gasUsed < 15_000_000n, `a full batch fits a block (${r.gasUsed} gas)`);
   await env.flush();
   const [left] = await env.read<readonly [bigint, bigint, bigint, boolean]>(env.dep.pool, POOL, "pending", [0]);
   assert.equal(left, 0n);
