@@ -1,0 +1,73 @@
+{
+  "probedAt": "2026-12-02T08:50:26.149Z",
+  "elysium": {
+    "usdc": "0x7D29d8047B905000459c0E80c34a26CeedcB47b2",
+    "gateway": "0x30545d8b24185DdFe83E75aB6939f867b664e2E1",
+    "router": "0x89659883a9d980925733B0A698F117AAb65ac718"
+  },
+  "hyperEvm": {
+    "usdc": "0x2B3370eE501B4a559b57D449569354196457D8Ab",
+    "gateway": "0x792487eF5E423104bec94e8c58E814e5E0450cEA",
+    "router": "0x1aAE2caD8B0249905492087EF230FcCEa3707C45",
+    "inbox": "0x11178Df40CBf87a4343f4B3F8B09B366ceFA8Ec0"
+  },
+  "hyperCore": {
+    "usdcToken": 0,
+    "weiDecimals": 8,
+    "weiPerUsd6": 100,
+    "usdcSystem": "0x2000000000000000000000000000000000000000",
+    "evmContract": {
+      "address": "0x0b80659a4076e9e93c7dbe0f10675a16a3e5c206",
+      "evm_extra_wei_decimals": -2
+    },
+    "linked": false,
+    "coreDeposit": "0x0B80659a4076E9E93C7DbE0f10675A16a3e5C206"
+  },
+  "checks": [
+    {
+      "what": "Elysium USDC names its HyperEVM token and gateway",
+      "ok": true,
+      "detail": "token 0x2B3370eE501B4a559b57D449569354196457D8Ab, gateway 0x792487eF5E423104bec94e8c58E814e5E0450cEA, router 0x1aAE2caD8B0249905492087EF230FcCEa3707C45"
+    },
+    {
+      "what": "HyperEVM testnet is chain 998",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "what": "USDC on HyperEVM is a 6-decimal USDC",
+      "ok": true,
+      "detail": "USDC, 6 decimals"
+    },
+    {
+      "what": "the HyperEVM router sends USDC through that gateway",
+      "ok": true,
+      "detail": "0x792487eF5E423104bec94e8c58E814e5E0450cEA"
+    },
+    {
+      "what": "the router names the bridge's inbox (for retryable fees)",
+      "ok": true,
+      "detail": "0x11178Df40CBf87a4343f4B3F8B09B366ceFA8Ec0"
+    },
+    {
+      "what": "CoreWriter is deployed",
+      "ok": true,
+      "detail": "544 bytes"
+    },
+    {
+      "what": "the margin summary precompile answers",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "what": "HyperCore's USDC",
+      "ok": true,
+      "detail": "token 0, 8 spot decimals (100 per usd6), system address 0x2000000000000000000000000000000000000000"
+    },
+    {
+      "what": "USDC has a route into HyperCore",
+      "ok": true,
+      "detail": "through Circle's CoreDepositWallet 0x0B80659a4076E9E93C7DbE0f10675A16a3e5C206 (deposit(uint256,uint32), token() is this USDC)"
+    }
+  ]
+}

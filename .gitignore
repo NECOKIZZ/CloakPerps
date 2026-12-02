@@ -7,3 +7,5 @@ deployments/chain-31337.json
 app/public/circuits/
 app/public/deployment.json
 app/dist/
+.env
+deployments/custody-chain-31337.json

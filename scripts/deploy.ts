@@ -1,10 +1,14 @@
 /**
  * Deploys Cloaked Perps to Elysium testnet.
  *
- *   DEPLOYER_PK=0x... KEEPER_ADDRESS=0x... HL_ACCOUNT=0x... RELAY_URL=https://... npm run deploy
+ *   RELAY_URL=https://<keeper host> npm run deploy            (with TESTNET_PK in .env)
  *
- * Defaults to keeper mode on Hyperliquid testnet: the pool trades the Hyperliquid testnet account HL_ACCOUNT through
- * KeeperCore, and the keeper at KEEPER_ADDRESS feeds prices and places orders. CORE=paper deploys the mock instead
+ * Everything is the one testnet wallet by default: it deploys, owns the pool, is the keeper, and its own Hyperliquid
+ * testnet account is the pool's account. KEEPER_ADDRESS and HL_ACCOUNT override the last two (HL_ACCOUNT: the
+ * PoolCustody contract on HyperEVM, once it's deployed).
+ *
+ * Keeper mode on Hyperliquid testnet: the pool trades HL_ACCOUNT through KeeperCore, and the keeper feeds prices and
+ * places orders. CORE=paper deploys the mock instead
  * (prices copied from Hyperliquid, no real orders). HL=mainnet reads Hyperliquid mainnet instead of testnet.
  *
  * The deployer needs a little Elysium testnet HYPE (https://elysium.kinetiq.xyz/testnet-faucet). It becomes the pool's
@@ -26,7 +30,7 @@ const { account, pub, wallet } = await clients("DEPLOYER_PK");
 const chainId = await pub.getChainId();
 if (chainId !== 99801 && !process.env.ALLOW_ANY_CHAIN) throw new Error(`chain ${chainId} is not Elysium testnet (99801)`);
 const keeper = (process.env.KEEPER_ADDRESS ?? account.address) as Address;
-const hlAccount = process.env.HL_ACCOUNT as Address | undefined;
+const hlAccount = (process.env.HL_ACCOUNT ?? (coreKind === "keeper" ? account.address : undefined)) as Address | undefined;
 if (!isAddress(keeper)) throw new Error("KEEPER_ADDRESS isn't an address");
 if (coreKind === "keeper" && (!hlAccount || !isAddress(hlAccount))) throw new Error("set HL_ACCOUNT: the pool's Hyperliquid account (keeper mode)");
 console.log(`deployer ${account.address}, ${formatEther(await pub.getBalance({ address: account.address }))} HYPE`);

@@ -10,7 +10,6 @@ services:
     envVars:
       - key: DEPLOYMENT
         value: deployments/elysium-testnet.json
-      - key: KEEPER_PK
-        sync: false
-      - key: HL_AGENT_PK
+      # The one testnet wallet: gas on Elysium, the relay, and the pool's Hyperliquid orders.
+      - key: TESTNET_PK
         sync: false

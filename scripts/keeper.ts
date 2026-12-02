@@ -1,18 +1,19 @@
 /**
  * Runs the keeper and the relay against a deployment.
  *
- *   KEEPER_PK=0x... HL_AGENT_PK=0x... npm run keeper
+ *   npm run keeper            (with TESTNET_PK in .env)
  *
- * KEEPER_PK: the keeper's Elysium testnet key (it pays gas: feeds, fills, fires, flushes, relayed actions).
- * HL_AGENT_PK: keeper mode only. The trade-only agent ("API wallet") key that the pool's Hyperliquid account approved
- *   (on Hyperliquid testnet: app.hyperliquid-testnet.xyz, More, API). It can place orders for the account; it can't
- *   withdraw. Never the account's own key.
+ * The testnet wallet (TESTNET_PK, or KEEPER_PK) pays the keeper's gas on Elysium: feeds, fills, fires, flushes and
+ * relayed actions. In keeper mode it also signs the pool's Hyperliquid orders, one of two ways:
+ * - the pool's Hyperliquid account is the testnet wallet itself (the default deploy): it signs as the account;
+ * - the account is the custody contract on HyperEVM (PoolCustody): the wallet is its approved trade-only agent.
+ * HL_AGENT_PK, if set, signs Hyperliquid orders instead (a separate agent key).
  * DEPLOYMENT (deployments/elysium-testnet.json), INTERVAL_MS (3000), PORT or RELAY_PORT (8787; RELAY=off for none).
  */
 import { readFileSync } from "node:fs";
 import type { Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { clients } from "../src/deploy/chain.ts";
+import { clients, testnetKey } from "../src/deploy/chain.ts";
 import type { Deployment } from "../src/deploy/types.ts";
 import { MARKETS } from "../src/deploy/markets.ts";
 import { Hyperliquid } from "../src/keeper/hyperliquid.ts";
@@ -25,14 +26,18 @@ const log = (...a: unknown[]) => console.log(new Date().toISOString(), ...a);
 
 let source;
 if (dep.coreKind === "keeper") {
-  const agent = process.env.HL_AGENT_PK as Hex | undefined;
-  if (!agent || !/^0x[0-9a-fA-F]{64}$/.test(agent)) throw new Error("set HL_AGENT_PK: the Hyperliquid agent key the pool's account approved");
+  const signer: Hex = (process.env.HL_AGENT_PK as Hex | undefined) || testnetKey("KEEPER_PK");
   if (!dep.hlAccount) throw new Error("the deployment has no hlAccount");
-  const hl = new Hyperliquid(dep.hyperliquid, dep.hlAccount, agent);
-  const agentAddr = privateKeyToAccount(agent).address.toLowerCase();
-  const approved = (await hl.info.extraAgents({ user: dep.hlAccount })).some((x) => x.address.toLowerCase() === agentAddr);
-  if (!approved) throw new Error(`the agent ${agentAddr} isn't approved on Hyperliquid ${dep.hyperliquid} for ${dep.hlAccount}: approve it in the app's API page first`);
-  log(`Hyperliquid ${dep.hyperliquid} account ${dep.hlAccount}: worth $${(await hl.accountValue()).toFixed(2)}; agent ${agentAddr} approved`);
+  const hl = new Hyperliquid(dep.hyperliquid, dep.hlAccount, signer);
+  const signerAddr = privateKeyToAccount(signer).address.toLowerCase();
+  if (signerAddr === dep.hlAccount.toLowerCase()) {
+    log(`Hyperliquid ${dep.hyperliquid} account ${dep.hlAccount} is the testnet wallet: it signs its own orders`);
+  } else {
+    const approved = (await hl.info.extraAgents({ user: dep.hlAccount })).some((x) => x.address.toLowerCase() === signerAddr);
+    if (!approved) throw new Error(`${signerAddr} isn't an approved agent on Hyperliquid ${dep.hyperliquid} for ${dep.hlAccount}: approve it first (PoolCustody: approveAgent)`);
+    log(`Hyperliquid ${dep.hyperliquid} account ${dep.hlAccount}: agent ${signerAddr} approved`);
+  }
+  log(`Hyperliquid account worth $${(await hl.accountValue()).toFixed(2)}`);
   for (const m of MARKETS) {
     await hl.setLeverage(m.asset[dep.hyperliquid], 10).catch((e) => log(`leverage ${m.coin}:`, (e as Error).message.split("\n")[0]));
   }

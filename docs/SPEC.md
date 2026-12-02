@@ -251,8 +251,14 @@ result: approvals can be sent again, and amounts are bounded from the read preco
 before asking. A stolen operator key can only move money to the pool. A stolen admin key can propose an agent, which
 anyone watching has 2 days to see, and can revoke agents.
 
-*Still to check on HyperEVM testnet:* HyperCore accepting an agent approval from a contract account, USDC's route and
-decimals into HyperCore, and the bridge router's address.
+**Found on testnet (Dec 2, `npm run probe:hyperevm`, from the chains themselves):** Elysium's USDC is bridged from
+HyperEVM's USDC (`0x2B33…D8Ab`, 6 decimals) through the canonical bridge, whose router on HyperEVM is `0x1aAE…7C45`.
+HyperCore links its USDC (token 0, 8 spot decimals) to Circle's CoreDepositWallet (`0x0B80…C206`), so deposits go
+through its `deposit(amount, dex)`, which `PoolCustody` already supports.
+
+*Still to check, live (`npm run trial:custody`, about 2 USDC):* HyperCore accepting an agent approval from a contract
+account naming an address that's a user itself, the agent's orders for the account, the release route back to
+HyperEVM, and the bridge's fee and delivery.
 
 **Collateral: a float, never a per-user bridge.** The pool keeps a buffer of USDC already in its Hyperliquid account.
 Margin notes stay on Elysium; the buffer backs them on Hyperliquid. The buffer is topped up in bulk, one transfer for

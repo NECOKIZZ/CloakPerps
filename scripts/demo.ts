@@ -2,7 +2,7 @@
  * A smoke test against a live deployment: mints test USDC, deposits, opens a small BTC long with a stop and a
  * take-profit 3% away, waits for the keeper to batch it, closes it, claims, and withdraws.
  *
- *   TRADER_PK=0x... [DEPLOYMENT=deployments/elysium-testnet.json] npm run demo
+ *   [TRADER_PK=0x..., else TESTNET_PK] [DEPLOYMENT=deployments/elysium-testnet.json] npm run demo
  *
  * Needs a keeper (and its relay) running against the same deployment. The trader key needs a little Elysium testnet
  * HYPE for its public steps (mint, approve, deposit).

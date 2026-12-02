@@ -57,19 +57,34 @@ npm run setup
 npm test
 ```
 
-Elysium testnet, trading on Hyperliquid testnet: the full steps (wallets, the Hyperliquid account and its agent key,
-Render, Vercel) are in [docs/TESTNET.md](docs/TESTNET.md). In short:
+Elysium testnet, trading on Hyperliquid testnet, with one testnet wallet doing everything (its key as `TESTNET_PK` in
+a git-ignored `.env`, see `.env.example`). The full steps (funding, Render, Vercel, the custody contract) are in
+[docs/TESTNET.md](docs/TESTNET.md). In short:
 
 ```bash
-DEPLOYER_PK=0x... KEEPER_ADDRESS=0x... HL_ACCOUNT=0x... RELAY_URL=https://... npm run deploy
+RELAY_URL=https://... npm run deploy
 ```
 
 ```bash
-KEEPER_PK=0x... HL_AGENT_PK=0x... npm run keeper
+npm run keeper
 ```
 
 ```bash
-TRADER_PK=0x... npm run demo
+npm run demo
+```
+
+The custody contract on HyperEVM testnet (the pool's Hyperliquid account; addresses found by the probe):
+
+```bash
+npm run probe:hyperevm
+```
+
+```bash
+npm run deploy:custody
+```
+
+```bash
+npm run trial:custody
 ```
 
 The trading page (Cloak's look, laid out like Hyperliquid's perps page; market data straight from Hyperliquid):
