@@ -177,8 +177,10 @@ wallet owns a position. Everything here is on testnets: the money is fake and fr
 1. **Deposit**: click **Get 10,000 test USDC**, then deposit some. It becomes a private note: the chain sees a deposit
    but not which notes you spend later.
 2. **Pick a market**, side, size and leverage (up to 10×).
-3. Every position gets an automatic **stop**, where you'd lose at most 80% of your deposit. When the price reaches
-   it, you close at exactly that price, even in a fast market. You can add a **take-profit**, honoured the same way.
+3. Every position gets an automatic **stop**, where you'd lose at most 80% of your deposit. It's a trigger, as on
+   every exchange: if the market jumps past it, you close where the market is, and the jump comes out of this
+   position's deposit. You never lose more than you deposited. You can add a **take-profit**, which closes at exactly
+   its price.
 4. **Place order**. Orders are batched with everyone else's; the pool trades the net amount on Hyperliquid testnet
    within a few seconds.
 5. Positions don't expire. Funding is charged or paid hourly at Hyperliquid's rate.

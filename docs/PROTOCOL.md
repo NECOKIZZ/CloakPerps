@@ -100,8 +100,10 @@ The pool is two contracts sharing one storage (`PerpsState`): `CloakPerps` (note
 `PerpsBatches` (fires, batches, fills, the house), which the pool runs by delegatecall. Every function is declared on
 `CloakPerps`, so the pool has one address and one ABI.
 
-A fired cell closes at exactly its price, and the house takes its positions over and sells them on Hyperliquid on its
-own lane (`houseOrders`, `houseCost`; its results go to the fund). Voluntary orders batch, up to 96 a batch, each
+A fired cell closes at its price (a take-profit's, or a stop's), or at the mark if the market jumped past a stop, and
+the house takes its positions over and sells them on Hyperliquid on its own lane (`houseOrders`, `houseCost`; its
+results go to the fund). A jump past a stop is paid from that position's deposit; only a loss past the whole deposit is
+a deficit, which the fund takes in `claim`. Voluntary orders batch, up to 96 a batch, each
 filled within its limit or taken back. Anything Hyperliquid fills that no order took is the house's. A batch unanswered
 for 2 minutes can be expired by anyone. Who can call what, and why each is safe: [SECURITY.md](SECURITY.md).
 

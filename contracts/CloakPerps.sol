@@ -343,8 +343,8 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
     // ------------------------------------------------------------------------------------------------------------
 
     /// @notice What a position's claim gets: (gain, loss) on its deposit, usd6, and the close fee in it. A fired
-    ///         position's exit is its cell's price (its stop shifted by funding, or its take-profit), whatever
-    ///         Hyperliquid's fill for the house was.
+    ///         position's exit is what its cell fired at: its take-profit, or its stop (shifted by funding), or the
+    ///         mark if the market had already jumped past the stop.
     function outcomeOf(uint256 commit) public view returns (uint256 gain, uint256 loss, uint256 closeFee) {
         Position storage p = positions[commit];
         if (p.state == CANCELLED) return (p.openFee, 0, 0);
@@ -370,9 +370,10 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
     }
 
     /// @notice A closed (or fired, or cancelled) position becomes a new margin note: deposit + gain - loss, never less
-    ///         than zero. Its owner only (the proof). A stop's loss is at most its proven share of the deposit (at most
-    ///         80%), so a deficit never arises from a stop; if one did (`deficit`, worked out by the proof from the
-    ///         private deposit), it pays nobody, and is recorded against the backup fund.
+    ///         than zero. Its owner only (the proof). A jump past a stop is paid from the rest of the deposit (the open
+    ///         rule leaves at least the market's gap allowance G there). Only a jump past the whole deposit leaves a
+    ///         `deficit` (worked out by the proof from the private deposit): it pays nobody, and the backup fund takes
+    ///         it, never another trader.
     function claim(Proof calldata pr, uint256 commit, uint256 deficit, uint256 newCommit, bytes calldata memo) external {
         Position storage p = positions[commit];
         (uint256 gain, uint256 loss, uint256 closeFee) = outcomeOf(commit);

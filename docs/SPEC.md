@@ -11,9 +11,9 @@ Traders' margin lives as USDC notes in Gloam's vault on Elysium. A Cloaked Perps
 Hyperliquid** and places every trader's order on Hyperliquid's real book. Hyperliquid's own traders take the other side:
 **we never take a side and never bet against anyone** (the house only holds a fired stop for the moments it takes
 to sell it). The account's position on Hyperliquid is the sum of everyone's
-positions. Each trader's share of it is a **position note** only they can open. Every position has a **forced stop**
-that closes at exactly its price: the trader loses at most their deposit's share at the stop, and the house (backed
-by the backup fund) takes over the position at that price and bears any gap, never another trader.
+positions. Each trader's share of it is a **position note** only they can open. Every position has a **forced stop**:
+a trigger, as on every exchange. A jump past it is paid from that position's deposit; only a loss past the whole
+deposit is the backup fund's, never another trader's.
 
 ## 2. The two major risks
 
@@ -57,19 +57,26 @@ anonymous, one-off entry. It's never a row that builds up.
 **Standard lots.** Sizes come in fixed steps (as Eloscape's Split Play does with stakes), so a size doesn't fingerprint
 a trader. A large position is several lots, each its own note.
 
-## 5. Stops: closed at exactly their price
+## 5. Stops: a trigger, as on every exchange
 
 **The stop is mandatory, and it's public in aggregate.** The contract keeps a **stop book**: for each market, side and
 price bucket (0.25% steps *(sim)*), the total size whose stop sits there. It shows sizes, never owners. This is the
 price of being on a real book: when the price reaches a bucket, the contract must actually close that size on
 Hyperliquid, so it has to know the size is there. Anyone may crank it.
 
-**Where a stop may sit:** the trader may lose **at most 80% of their deposit** at the stop (fees included). That's
-all: no extra safety margin past the stop, at any leverage, because the stop is honoured exactly (below).
+**The rule, in one line: a stop is the trader's risk; a jump past the whole deposit is ours.** The mandatory stop is
+there for one reason, to stop one trader's loss reaching anyone else's money. It is not a guaranteed price.
+
+**Where a stop may sit:** the trader may lose **at most 80% of their deposit** at the stop (fees included), and the
+deposit must still hold a **gap allowance G** past the stop, so a normal jump is paid from the trader's own money:
 
 ```
 loss at stop ≤ 80% of the deposit
+loss at stop + G × the position's value ≤ the deposit
+G: BTC 2%, ETH 3%, SOL 3%, HYPE 6%
 ```
+
+At 10x on BTC the two rules meet (20% of the deposit is a 2% move); at lower leverage the 80% rule binds.
 
 How close that puts the stop, against where Hyperliquid itself would liquidate the same position (BTC at $60,000, a
 $10,000 position; Hyperliquid's BTC maintenance margin is 1.25%):
@@ -80,18 +87,29 @@ $10,000 position; Hyperliquid's BTC maintenance margin is 1.25%):
 | 5x | $48,750 | $50,422 | 85% |
 | 10x | $54,750 | $55,226 | 91% |
 
-(Before Dec 2 the rule also kept a gap allowance G in the deposit, which pulled the 10x stop in to $57,027, 57% of the
-way. Honouring stops exactly removed the need for it.)
+(For a while, stops closed at exactly their price and the fund took every gap. That made the stop a free option: a
+trader with a tight stop, hedged elsewhere, profits from a crash that the fund pays for. It was dropped on Dec 3.)
 
-**At the stop: the trader closes at exactly the stop price.** The moment the price reaches the bucket, anyone may fire
-it. Every position in it closes at that bucket's price (the stop, shifted by funding, section 7), and each can claim
-at once: `deposit − loss at the stop`, nothing more, whatever happens next. The **house** takes the positions over at
-that price and sells them on Hyperliquid on its own lane, straight away, apart from everyone's voluntary orders. If
-the market gaps, the book is thin or a keeper is slow, the difference between the stop price and the house's fill is
-the house's, booked to the backup fund (section 6), which is sized for it. **What the page shows as the stop is what
-the trader gets**, and no trader's loss reaches another's money.
+**At the stop.** The moment the price reaches the bucket, anyone may fire it. Every position in it closes at the
+bucket's price (the stop, shifted by funding, section 7), **or at the mark if the market has already jumped past it**,
+and each can claim at once. The **house** takes the positions over and sells them on Hyperliquid on its own lane,
+straight away, apart from everyone's voluntary orders.
 
-The interface shows it before the trade: "closed at X, you lose at most Y."
+- **A jump past the stop is the trader's,** paid from that position's deposit, as on Hyperliquid, Binance or Bybit.
+  Example: a BTC long at $60,000, deposit $6,000 (10x), stop $57,000; BTC jumps from $57,200 straight to $55,500.
+  The stop fires at $55,500: a $4,500 loss from the $6,000 deposit, $1,500 back. The fund pays nothing.
+- **A loss past the whole deposit is the fund's.** Same trade, but BTC jumps straight to $53,000: a $7,000 loss. The
+  trader loses the $6,000 deposit, never more; the backup fund pays the other $1,000 (`claim`'s deficit). Nobody
+  else's position is touched.
+- **The house's own slippage** below the mark when it sells is the fund's, and small.
+- We can only take from **that position's** deposit: a trader's other notes are private and unlinked.
+
+The interface says it before the trade: "Your stop is a trigger: in a fast market it can fill past your stop, and the
+jump comes out of this position's deposit. You never lose more than you deposited."
+
+A slow signer or keeper now costs mostly the trader (a later fire is a worse price), as a slow fill does anywhere.
+Several signers (Kinetiq's, ours, a spare, and PoolCustody's own CoreWriter as a last resort) keep that small for both
+the trader and the fund.
 
 **Leverage cap: 10x at most on every market at launch**, whatever the market's own cap: 10x on BTC and ETH, 8x on SOL,
 5x on HYPE. It's raised only once the pool has a track record.
@@ -126,16 +144,18 @@ exactly its bucket's price, and the house sells it.
 ## 6. When the market gaps past a stop: the house and the backup fund
 
 0. **Per-position cap at launch** (like Unseen's $50,000 per account on BTC and ETH) *(sim)*, on top of the market caps.
-1. **The house pays it.** A stop closes at its price for the trader; the house sells into the move, and the
-   difference is the backup fund's. The fund takes every trading fee from day one, and the house's gains when a fill
-   is better than the stop.
+1. **The trader pays the jump, the fund only past the deposit.** A stop the market jumped past closes at the mark, and
+   that position's deposit pays the jump. Only what's past the whole deposit, and the house's own slippage below the
+   mark, is the backup fund's. The fund takes every trading fee from day one, and the house's gains when a fill is
+   better than the mark.
 2. **Caps keep the fund big enough, read off the public stop book.** A gap of X from a price p fills every stop between
    p and p·(1 − X) near p·(1 − X), and the house loses at most X of each one's notional. The stop book shows the size in
    every band, so the contract can check, without seeing a single position:
 
    ```
    fund ≥ max over bands of  (notional with stops in the band and its larger neighbour) × X
-   X = the worst 5-second move since 2023 for the market (SIM-GAPS.md): BTC 5.5%, ETH 11.5%, SOL 5.25%, HYPE 20.35%
+   X = the worst 5-second move since 2023 for the market (SIM-GAPS.md), less G, the part the deposit pays:
+       BTC 5.5% − 2% = 3.5%, ETH 11.5% − 3% = 8.5%, SOL 5.25% − 3% = 2.25%, HYPE 20.35% − 6% = 14.35%
    ```
 
    An open that would break it is refused. The caps grow only as the fund grows. With $100,000 in the fund, about $1.8M
@@ -394,9 +414,10 @@ weakening isolation.
 
 ### Who pays for a late stop
 
-The house, never the trader: a hidden stop, once revealed, closes at exactly its price like a public one (section 5).
-If our keepers are down and the price crosses the band's far edge, anyone may fire the position there, and it still
-closes at its stop; the house sells it at whatever the market gives, and the fund absorbs the difference. That's why
+The trader, from that position's deposit, as with a public stop (section 5): a hidden stop fires at its price, or at
+the mark if the market is already past it. If our keepers are down and the price crosses the band's far edge, anyone
+may fire the position there; the open rule keeps the deposit able to pay down to the band edge plus G, so the fund
+only pays past that. That's why
 the fund rule counts stops by band (section 6): the band edge bounds how late a missed stop can be fired.
 
 ### Keepers and speed

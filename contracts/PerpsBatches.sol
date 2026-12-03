@@ -33,9 +33,11 @@ contract PerpsBatches is PerpsState {
     // ------------------------------------------------------------------------------------------------------------
 
     /// @notice Fires a cell whose stop (`byStop`) or take-profit the mark has reached. Every position in it closes now,
-    ///         at the cell's price: its stop shifted by funding, or its take-profit. The house takes them over at that
-    ///         price and sells them on Hyperliquid at once. Anyone may call it; nobody gains by calling it early or late
-    ///         (it can't fire before the price is reached, and the price the traders get doesn't depend on when).
+    ///         The house takes them over and sells them on Hyperliquid at once. A take-profit closes at its own price.
+    ///         A stop is a trigger, as on every exchange: it closes at its price, or at the mark if the market has
+    ///         already jumped past it, and the trader's deposit pays that jump. Only a loss beyond the whole deposit
+    ///         is the backup fund's (`claim`'s deficit). Anyone may call it, and no one can fire before the price is
+    ///         reached.
     function fire(bytes32 key, bool byStop) external viaPool {
         Cell storage c = cells[key];
         if (c.lots == 0) revert BadState();
@@ -54,6 +56,8 @@ contract PerpsBatches is PerpsState {
             reached = c.long ? (c.tpCell != TP_NONE_LONG && mark >= px) : (c.tpCell != TP_NONE_SHORT && mark <= px);
         }
         if (!reached) revert NotReached();
+        // a stop the market jumped past closes where the market is: the jump is the trader's, from their deposit
+        if (byStop && (c.long ? mark < px : mark > px)) px = mark;
         if (px < 1) px = 1;
         uint64 lots = c.lots;
         uint32 epoch = c.epoch;

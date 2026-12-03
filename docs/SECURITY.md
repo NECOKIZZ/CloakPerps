@@ -10,9 +10,12 @@ loss must never reach another trader's money.** Tests: `test/adversarial.test.ts
 
 - **A voluntary order** (open or close) fills at its limit or better, or is taken back whole. The contract checks every
   order's own limit at the fill price, so an entry is never worse than the limit its rules were proven at.
-- **A stop or take-profit** closes at exactly its price (the stop shifted by funding, or the take-profit) the moment it
-  fires. The trader can claim at once. The house takes the position over at that price and sells it on Hyperliquid
-  on its own lane. A gap, a thin book or a late keeper changes the house's result, never the trader's.
+- **A take-profit** closes at exactly its price; **a stop** at its price (shifted by funding), or at the mark if the
+  market has already jumped past it. The trader can claim at once. The house takes the position over and sells it on
+  Hyperliquid on its own lane. A jump past the stop is paid from that position's deposit (the open rule keeps the
+  market's gap allowance G free there); only a loss past the whole deposit is a deficit, the fund's. The house's own
+  slippage below the mark is the fund's. (Before Dec 3, stops closed at exactly their price and the fund took every
+  gap: that let a trader farm the fund with a tight stop hedged elsewhere, so it was dropped.)
 - **Whatever Hyperliquid did that no order took** is the house's, at the fill price, and the house sells it straight
   back: a partial fill, a fill for a batch that was given up on, a late answer. So the pool's Hyperliquid account
   always equals the book plus the house.
@@ -113,8 +116,8 @@ IP. It can refuse to send (a trader can send from any wallet) and it sees IP add
 
 | What | Test |
 | --- | --- |
-| A stop closes at exactly its price; a tight-limit order elsewhere changes nothing | `adversarial`: a stop closes at exactly its price, whatever the book does |
-| A late stop in a crash: the trader loses what the stop said, the fund takes the gap, others withdraw in full | `adversarial`: a late stop still closes at its price |
+| A stop fires where the market is; the jump is the trader's; a tight-limit order elsewhere changes nothing | `adversarial`: a stop fires where the market is |
+| A crash past the whole deposit: the trader loses the deposit, the fund the rest, others withdraw in full | `adversarial`: a crash past the whole deposit |
 | 100 queued orders don't delay a stop; a flush of 96 fits a block | `adversarial`: a flood of orders is just orders |
 | A close replayed by someone else | `adversarial`: a close request can't be sent again by anyone |
 | A lost answer; a late fill sold back by the house | `adversarial`: an unanswered batch expires; keeper mode |

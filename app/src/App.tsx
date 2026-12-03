@@ -399,11 +399,16 @@ function OrderForm({ market, ctx, acct, dep }: { market: MarketConfig; ctx: Ctx 
         </label>
       )}
       {!tpOk && <div className="status err">The take-profit must be {long ? "above" : "below"} the entry.</div>}
+      <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>
+        Your stop is a trigger, as on every exchange: in a fast market it can fill past your stop, and the jump comes out of
+        this position's deposit. You never lose more than you deposited.
+      </p>
 
       <div className="summary">
         <div className="kv"><span>Entry, at most</span><span>{mark ? px(limit) : "–"}</span></div>
-        <div className="kv"><span>If stopped, you lose at most</span><span>{order && stopOk ? money(lossAtStop) : "–"}</span></div>
-        <div className="kv"><span>Safety deposit (back to you if the stop fills cleanly)</span><span>{order && stopOk ? money(usd6(deposit) - lossAtStop) : "–"}</span></div>
+        <div className="kv"><span>If stopped at your stop, you lose</span><span>{order && stopOk ? money(lossAtStop) : "–"}</span></div>
+        <div className="kv"><span>Room for a jump past the stop (back to you if there's none)</span><span>{order && stopOk ? money(usd6(deposit) - lossAtStop) : "–"}</span></div>
+        <div className="kv"><span>Most you can lose</span><span>{order && stopOk ? money(usd6(deposit)) : "–"}</span></div>
         <div className="kv"><span>Leverage</span><span>{effLev ? `${effLev.toFixed(2)}x` : "–"}</span></div>
         <div className="kv"><span>Fee (0.05%)</span><span>{order ? money(usd6(fee)) : "–"}</span></div>
         <div className="kv total"><span>Locked from your balance <span className="priv">private</span></span><span>{order && stopOk ? money(usd6(deposit + fee)) : "–"}</span></div>

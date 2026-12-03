@@ -115,7 +115,7 @@ test("an unanswered batch expires, and a late fill is the house's, never a trade
   await assert.rejects(env.as(env.dep.batches!, BATCHES, "flush", [0], env.bob), /Unauthorized|reverted/);
 });
 
-test("a stop closes at exactly its price, whatever the book does, and nobody's order can hold it back", { timeout: 300_000 }, async () => {
+test("a stop fires where the market is, the jump past it from the trader's deposit, and nobody's order can hold it back", { timeout: 300_000 }, async () => {
   const env = await setup();
   const alice = await env.trader(env.alice);
   const bob = await env.trader(env.bob);
@@ -131,18 +131,18 @@ test("a stop closes at exactly its price, whatever the book does, and nobody's o
   const { ev } = await env.as(env.dep.pool, POOL, "fire", [await env.cellOf(p.commit), true], env.carol);
   assert.ok(ev.some((e) => e.eventName === "FireSettled"), "closed the moment it fired, no batch needed");
   const settled = ev.find((e) => e.eventName === "FireSettled")!.args as { px: bigint };
-  assert.equal(settled.px, usd(57_000), "at exactly the stop");
+  assert.equal(settled.px, usd(56_900), "the market had jumped past the $57,000 stop: it closes at the mark");
   const sold = ev.find((e) => e.eventName === "HouseOrderSent")!.args as { lots: bigint; isBuy: boolean };
   assert.equal(sold.lots, 1664n);
   assert.equal(sold.isBuy, false, "the house sold it on Hyperliquid at once");
 
-  // Alice's result is her stop, to the cent: the $669 the thin book cost is the house's.
+  // Alice pays the jump to $56,900 from her deposit; only the thin book's slippage below the mark is the house's.
   const out = await alice.claim(p);
-  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, usd(57_000)]);
-  assert.equal(out.loss, 1664n * usd(3_000) / 10_000n + closeFee);
-  assert.equal(out.deficit, 0n);
+  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, usd(56_900)]);
+  assert.equal(out.loss, 1664n * usd(3_100) / 10_000n + closeFee);
+  assert.equal(out.deficit, 0n, "her deposit covers it");
   const fund1 = await env.read<bigint>(env.dep.pool, POOL, "fund");
-  assert.equal(fund1, fund0 + closeFee - 1664n * (usd(57_000) - usd(56_331)) / 10_000n, "the house's slippage, in the fund");
+  assert.equal(fund1, fund0 + closeFee - 1664n * (usd(56_900) - usd(56_331)) / 10_000n, "the house's slippage past the mark, in the fund");
 
   // Bob's own order: his limit isn't met by the book, so it's taken back, and only his.
   await env.flush();
@@ -150,7 +150,7 @@ test("a stop closes at exactly its price, whatever the book does, and nobody's o
   await env.matched();
 });
 
-test("a late stop (keepers down, a crash) still closes at its price: the fund pays the gap, never another trader", { timeout: 300_000 }, async () => {
+test("a crash past the whole deposit: the trader loses the deposit, the fund pays the rest, never another trader", { timeout: 300_000 }, async () => {
   const env = await setup({ fundSeed: usd(1_500) });
   const alice = await env.trader(env.alice);
   const bob = await env.trader(env.bob);
@@ -167,11 +167,12 @@ test("a late stop (keepers down, a crash) still closes at its price: the fund pa
   await env.as(env.dep.core, CORE, "setSlip", [200]);
   await env.as(env.dep.pool, POOL, "fire", [await env.cellOf(a.commit), true], env.carol);
   const lost = await alice.claim(a);
-  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, usd(57_000)]);
-  assert.equal(lost.loss, 1664n * usd(3_000) / 10_000n + closeFee, "Alice loses what her stop said, not a cent more");
-  assert.ok(lost.out > 0n && lost.deficit === 0n, "and keeps the rest of her deposit");
+  const closeFee = await env.read<bigint>(env.dep.pool, POOL, "openFeeOf", [0, 1664n, usd(40_000)]);
+  assert.equal(lost.loss, 1664n * usd(20_000) / 10_000n + closeFee, "the stop closed where the crash was, $40,000");
+  assert.equal(lost.out, 0n, "Alice loses her whole deposit, and not a cent more");
+  assert.equal(lost.deficit, lost.loss - a.deposit, "the rest is a deficit");
   const fund1 = await env.read<bigint>(env.dep.pool, POOL, "fund");
-  assert.equal(fund1, fund0 + closeFee - 1664n * (usd(57_000) - usd(39_200)) / 10_000n, "the house took the gap");
+  assert.equal(fund1, fund0 + closeFee - lost.deficit - 1664n * (usd(40_000) - usd(39_200)) / 10_000n, "the fund took the deficit and the house's slippage");
   assert.ok(fund1 < 0n, "more than the fund held");
 
   // With the fund below zero, nothing new opens, but nothing that exists is touched.
