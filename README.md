@@ -27,6 +27,7 @@ The full design, with its open problems, is in [docs/SPEC.md](docs/SPEC.md).
 ```
 docs/SPEC.md          the design
 docs/TESTNET.md       running the testnet, and the page for testers
+docs/PRECOMPILES.md   ready for Kinetiq's precompiles: ElysiumCore, what was assumed, what to change when they ship
 docs/PROTOCOL.md      how it's built: notes, proofs, a position's life on chain, what v0 leaves out
 docs/SECURITY.md      every function, who can call it, what can go wrong, and the tests for each
 docs/SIM-GAPS.md      what price history says about gaps past a stop (generated)

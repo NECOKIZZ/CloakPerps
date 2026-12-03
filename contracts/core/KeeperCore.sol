@@ -25,6 +25,9 @@ contract KeeperCore is IHyperCore {
     uint64 public fedAt;
     uint256 public accountValue;
     mapping(uint32 => Asset) public assets;
+    /// @notice The pool account's positions as the keeper last read them from Hyperliquid, in the pool's lots.
+    mapping(uint32 => int256) public positions;
+    uint64 public positionsAt;
     /// @notice Orders the pool placed that the keeper hasn't reported yet.
     mapping(uint64 => bool) public open;
     /// @notice Orders the pool expired before the keeper reported them: never placed from now on, but a fill that did
@@ -75,6 +78,19 @@ contract KeeperCore is IHyperCore {
         accountValue = value;
         fedAt = uint64(block.timestamp);
         emit Fed(fedAt, value);
+    }
+
+    /// @notice The keeper's read of the pool account's positions on Hyperliquid, in the pool's lots. With the read
+    ///         precompile the pool reads them itself; until then the keeper's word is what `reconcile` checks.
+    function feedPositions(uint32[] calldata ids, int256[] calldata lots) external only(keeper) {
+        require(ids.length == lots.length, "lengths");
+        for (uint256 i; i < ids.length; i++) positions[ids[i]] = lots[i];
+        positionsAt = uint64(block.timestamp);
+    }
+
+    function positionOf(uint32 asset) external view returns (int256) {
+        if (block.timestamp > positionsAt + maxAge) revert Stale();
+        return positions[asset];
     }
 
     function markPx(uint32 asset) external view returns (uint64) {

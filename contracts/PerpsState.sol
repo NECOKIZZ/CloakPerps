@@ -148,6 +148,9 @@ abstract contract PerpsState is MarginTree {
     mapping(uint8 => int256) public houseCost;
     mapping(uint8 => HouseOrder) public houseOrders;
     mapping(uint8 => uint64) internal houseSeq;
+    /// @notice Per market: the lots of orders out on Hyperliquid whose answer hasn't come back (the house's, and
+    ///         batches given up on). Until they're answered, the account may differ from the books by that much.
+    mapping(uint8 => uint64) public unanswered;
 
     event MarketListed(uint8 indexed market, uint32 asset);
     event Deposited(uint256 indexed leaf, uint256 amount);
@@ -164,6 +167,7 @@ abstract contract PerpsState is MarginTree {
     event BatchSettled(uint8 indexed market, uint64 cloid, uint64 px, uint64 filled, int64 stray);
     event BatchExpired(uint8 indexed market, uint64 cloid);
     event LateFill(uint8 indexed market, uint64 cloid, uint64 filledLots, uint64 avgPx);
+    event Reconciled(uint8 indexed market, int256 onHyperliquid, int256 onBooks, uint64 unanswered, bool ok);
     event Claimed(uint256 indexed commit, uint256 newLeaf, uint256 gain, uint256 loss, uint256 deficit);
     event Spent(uint256 indexed nullifier, address to, uint256 amount);
     /// @notice A new note's details (amount or deposit, salt), encrypted to its owner, so any device can find its notes

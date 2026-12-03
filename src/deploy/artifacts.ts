@@ -22,6 +22,8 @@ export const ARTIFACTS = {
   PerpsBatches: "contracts/PerpsBatches.sol/PerpsBatches.json",
   MockHyperCore: "contracts/test/MockHyperCore.sol/MockHyperCore.json",
   KeeperCore: "contracts/core/KeeperCore.sol/KeeperCore.json",
+  ElysiumCore: "contracts/core/ElysiumCore.sol/ElysiumCore.json",
+  MockElysium: "contracts/test/MockElysium.sol/MockElysium.json",
   TestUSDC: "contracts/test/TestUSDC.sol/TestUSDC.json",
   PoolCustody: "contracts/custody/PoolCustody.sol/PoolCustody.json",
   OpenVerifier: "contracts/verifiers/OpenVerifier.sol/OpenVerifier.json",

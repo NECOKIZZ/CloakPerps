@@ -144,6 +144,7 @@ contract PerpsBatches is PerpsState {
         int64 out = expired[cloid]; // the house order's lots as sent (above zero a buy), answered once
         if (out == 0) revert BadState();
         delete expired[cloid];
+        unanswered[id] -= uint64(out > 0 ? out : -out);
         HouseOrder storage o = houseOrders[id];
         bool current = o.active && o.cloid == cloid;
         if (current) o.active = false;
@@ -166,6 +167,7 @@ contract PerpsBatches is PerpsState {
         int64 sent = expired[cloid];
         if (sent == 0) revert BadState();
         delete expired[cloid];
+        unanswered[id] -= uint64(sent > 0 ? sent : -sent);
         uint64 most = uint64(sent > 0 ? sent : -sent);
         if (filledLots > most) filledLots = most;
         emit LateFill(id, cloid, filledLots, avgPx);
@@ -183,9 +185,26 @@ contract PerpsBatches is PerpsState {
         if (!b.active || block.timestamp < uint256(b.sentAt) + BATCH_TIMEOUT) revert BadState();
         uint64 cloid = (uint64(id) << 56) | markets[id].seq;
         expired[cloid] = b.isBuy ? int64(b.sent) : -int64(b.sent);
+        unanswered[id] += b.sent;
         emit BatchExpired(id, cloid);
         core.cancelOrder(cloid);
         _settle(id, b.mark, 0);
+    }
+
+    /// @notice Checks the pool's Hyperliquid account against its books for a market: the book's positions plus the
+    ///         house's must equal what the account holds, give or take orders still unanswered and a lot of rounding.
+    ///         A difference means someone misreported a fill or traded the account: the market goes close-only, so no
+    ///         one opens against books that are wrong. Anyone may call it, when no batch of the market is out.
+    function reconcile(uint8 id) external viaPool {
+        Market storage m = markets[id];
+        if (!m.listed) revert BadState();
+        if (flying[id].active) revert InFlight();
+        int256 books = int256(m.netLots) + m.strayLots;
+        int256 held = core.positionOf(m.asset);
+        int256 diff = held > books ? held - books : books - held;
+        bool ok = diff <= int256(uint256(unanswered[id])) + 1;
+        emit Reconciled(id, held, books, unanswered[id], ok);
+        if (!ok) m.closeOnly = true;
     }
 
     /// @notice Sends the house's position back to Hyperliquid if no order of its is out, or if the one out hasn't been
@@ -332,6 +351,7 @@ contract PerpsBatches is PerpsState {
         uint64 cloid = (uint64(id) << 56) | HOUSE_BIT | ++houseSeq[id];
         (o.active, o.cloid, o.sentAt) = (true, cloid, uint64(block.timestamp));
         expired[cloid] = isBuy ? int64(lots) : -int64(lots);
+        unanswered[id] += lots;
         emit HouseOrderSent(id, cloid, isBuy, lots, limit);
         core.placeOrder(m.asset, isBuy, lots, limit, cloid);
     }

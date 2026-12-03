@@ -78,6 +78,13 @@ export class Hyperliquid {
     return Number(s.marginSummary.accountValue);
   }
 
+  /** The account's perp positions: signed size in coins, per coin. */
+  async positions(): Promise<Record<string, number>> {
+    if (!this.account) throw new Error("no Hyperliquid account set");
+    const s = await this.info.clearinghouseState({ user: this.account });
+    return Object.fromEntries(s.assetPositions.map((p) => [p.position.coin, Number(p.position.szi)]));
+  }
+
   /**
    * One immediate-or-cancel order for the pool's account. Idempotent by `cloid`: if Hyperliquid already has an order
    * with it (a keeper restart), its fill is read back instead of placing again.

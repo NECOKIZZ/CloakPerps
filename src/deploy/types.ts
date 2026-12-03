@@ -10,7 +10,9 @@ export interface Deployment {
   poseidonT5: Address;
   usdc: Address;
   /** paper: MockHyperCore, fed Hyperliquid's prices. keeper: KeeperCore, the keeper trading a Hyperliquid account. */
-  coreKind: "paper" | "keeper";
+  coreKind: "paper" | "keeper" | "elysium";
+  /** elysium mode: the read precompile and ElysiumCoreWriter the adapter talks to (a MockElysium in local tests). */
+  elysium?: { reader: Address; writer: Address; mock: boolean };
   core: Address;
   /** Which Hyperliquid the pool trades on and reads prices from. */
   hyperliquid: HyperliquidNetwork;

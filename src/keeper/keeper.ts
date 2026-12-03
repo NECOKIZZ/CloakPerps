@@ -10,6 +10,7 @@
  */
 import type { Address, Hex, PublicClient, WalletClient } from "viem";
 import { ARTIFACTS, artifact } from "../deploy/artifacts.ts";
+import { MARKETS } from "../deploy/markets.ts";
 import type { Deployment } from "../deploy/types.ts";
 import { Hyperliquid, hlCloid, type Fill, type Quote } from "./hyperliquid.ts";
 
@@ -27,6 +28,8 @@ export interface PriceSource {
 export interface TradingVenue extends PriceSource {
   readonly account?: Address;
   accountValue(): Promise<number>;
+  /** The account's position per coin (signed size in coins), for the pool's reconcile check. */
+  positions?(): Promise<Record<string, number>>;
   place(o: { asset: number; isBuy: boolean; coins: number; limitPx: number; cloid: Hex }): Promise<Fill>;
   /** What an order (by cloid) filled, if the venue knows it; null if it doesn't. */
   fillOf(cloid: Hex): Promise<Fill | null>;
@@ -148,7 +151,37 @@ export class Keeper {
     const value = this.trading?.account ? BigInt(Math.round((await this.trading.accountValue()) * 1e6)) : 0n;
     await this.write(this.dep.core, KCORE, "feed", [ids, marks, fundings, value]);
     this.lastFeed = this.now();
+    await this.reconcile();
     return this.dep.markets.map((m) => m.coin);
+  }
+
+  /**
+   * keeper mode: posts the account's real positions (in the pool's lots) and asks the pool to check them against its
+   * books, market by market. A mismatch makes that market close-only. (With the read precompile the pool reads the
+   * positions itself and anyone can run the check.)
+   */
+  async reconcile(): Promise<number[]> {
+    const pos = await this.trading?.positions?.().catch(() => null);
+    if (!pos) return [];
+    const ids: number[] = [], lots: bigint[] = [];
+    for (const m of this.dep.markets) {
+      const K = MARKETS.find((x) => x.id === m.id)?.K;
+      if (!K) continue;
+      ids.push(m.asset);
+      lots.push(BigInt(Math.round((pos[m.coin] ?? 0) * Number(K))));
+    }
+    await this.write(this.dep.core, KCORE, "feedPositions", [ids, lots]);
+    const checked: number[] = [];
+    for (const m of this.dep.markets) {
+      try {
+        await this.pub.simulateContract({ address: this.dep.pool, abi: POOL as never, functionName: "reconcile", args: [m.id] as never, account: this.wallet.account! });
+      } catch {
+        continue; // a batch is out: check next time
+      }
+      await this.write(this.dep.pool, POOL, "reconcile", [m.id]);
+      checked.push(m.id);
+    }
+    return checked;
   }
 
   /** keeper mode: every order the pool asked for and Hyperliquid hasn't answered, placed and reported. */

@@ -51,6 +51,9 @@ contract MockHyperCore is IHyperCore {
     function setDeferred(bool on) external onlyFeeder { deferred = on; }
 
     function markPx(uint32 asset) external view returns (uint64) { return assets[asset].mark; }
+    function positionOf(uint32 asset) external view returns (int256) { return assets[asset].position; }
+    /// @notice Someone else trading the pool's account (a stolen agent key), for tests.
+    function tamper(uint32 asset, int256 lots) external onlyFeeder { assets[asset].position += lots; }
     function cumulativeFunding(uint32 asset) external view returns (int128) { return assets[asset].funding; }
 
     function placeOrder(uint32 asset, bool isBuy, uint64 lots, uint64 limitPx, uint64 cloid) external {

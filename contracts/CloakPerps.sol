@@ -260,6 +260,12 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
         _delegate();
     }
 
+    /// @notice Checks the pool's Hyperliquid position for a market against its books; a difference makes the market
+    ///         close-only. Anyone.
+    function reconcile(uint8) external {
+        _delegate();
+    }
+
     function _delegate() internal {
         address impl = batches;
         assembly ("memory-safe") {

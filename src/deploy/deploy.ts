@@ -12,8 +12,15 @@ import type { Deployment } from "./types.ts";
 export type { Deployment } from "./types.ts";
 
 export interface DeployOptions {
-  /** paper (default): MockHyperCore, fed Hyperliquid's prices by the keeper. keeper: KeeperCore on a real account. */
-  coreKind?: "paper" | "keeper";
+  /**
+   * paper (default): MockHyperCore, fed Hyperliquid's prices by the keeper. keeper: KeeperCore on a real account.
+   * elysium: ElysiumCore on Kinetiq's read precompile and ElysiumCoreWriter (`elysium` gives their addresses; without
+   * them a MockElysium stands in, for local tests).
+   */
+  coreKind?: "paper" | "keeper" | "elysium";
+  elysium?: { reader: Address; writer: Address };
+  /** elysium mode: HYPE put in the predeploy's callback escrow (default 0.01). */
+  callbackEscrow?: bigint;
   hyperliquid?: HyperliquidNetwork;
   /** keeper mode: who feeds prices and reports fills. */
   keeper?: Address;
@@ -44,9 +51,21 @@ export async function deployAll(wallet: WalletClient, pub: PublicClient, initial
   const poseidonT5 = await send(poseidon.PoseidonT5.bytecode as Hex);
   const a = (k: keyof typeof ARTIFACTS) => artifact(ARTIFACTS[k]);
   const usdc = await send(a("TestUSDC").bytecode, a("TestUSDC").abi);
+  let elysium: Deployment["elysium"];
+  if (coreKind === "elysium") {
+    if (opts.elysium) elysium = { ...opts.elysium, mock: false };
+    else {
+      const mock = await send(a("MockElysium").bytecode, a("MockElysium").abi);
+      elysium = { reader: mock, writer: mock, mock: true };
+    }
+  }
   const core = coreKind === "paper"
     ? await send(a("MockHyperCore").bytecode, a("MockHyperCore").abi)
-    : await send(a("KeeperCore").bytecode, a("KeeperCore").abi, [opts.keeper ?? account.address, 180n]);
+    : coreKind === "keeper"
+      ? await send(a("KeeperCore").bytecode, a("KeeperCore").abi, [opts.keeper ?? account.address, 180n])
+      : await send(a("ElysiumCore").bytecode, a("ElysiumCore").abi, [
+        elysium!.reader, elysium!.writer, opts.hlAccount ?? account.address, opts.keeper ?? account.address, 60n,
+      ]);
   const verifiers = {
     open: await send(a("OpenVerifier").bytecode),
     own: await send(a("OwnVerifier").bytecode),
@@ -60,11 +79,20 @@ export async function deployAll(wallet: WalletClient, pub: PublicClient, initial
     usdc, core, verifiers.open, verifiers.own, verifiers.claim, verifiers.spend, batches,
   ]);
   if (coreKind === "keeper") await call(core, a("KeeperCore").abi, "setPool", [pool]);
+  if (coreKind === "elysium") {
+    await call(core, a("ElysiumCore").abi, "setPool", [pool]);
+    const hash = await wallet.writeContract({ address: core, abi: a("ElysiumCore").abi as never, functionName: "fundCallbacks", args: [] as never, value: opts.callbackEscrow ?? 10n ** 16n, account, chain: wallet.chain });
+    await pub.waitForTransactionReceipt({ hash });
+  }
 
   for (const m of MARKETS) {
     const mark = initialMarks[m.coin];
     if (!mark) throw new Error(`no starting price for ${m.coin}`);
     if (coreKind === "paper") await call(core, a("MockHyperCore").abi, "setAsset", [m.asset[network], mark, m.K]);
+    if (coreKind === "elysium") {
+      await call(core, a("ElysiumCore").abi, "listAsset", [m.asset[network], m.K]);
+      if (elysium!.mock) await call(elysium!.reader, a("MockElysium").abi, "setMark", [m.asset[network], mark * 100n]);
+    }
     await call(pool, P.abi, "listMarket", [m.id, {
       listed: true, closeOnly: false, asset: m.asset[network], maxLev: m.maxLev, maxLossBps: m.maxLossBps, gapBps: m.gapBps,
       feeBps: m.feeBps, K: m.K, bucketWidth: m.bucketWidth, maxPositionLots: m.maxPositionLots,
@@ -92,10 +120,12 @@ export async function deployAll(wallet: WalletClient, pub: PublicClient, initial
     chainId: await pub.getChainId(),
     deployedAt: new Date().toISOString(),
     block: block.toString(),
-    poseidonT3, poseidonT5, usdc, coreKind, core, hyperliquid: network, hlAccount: opts.hlAccount, relay: opts.relay,
+    poseidonT3, poseidonT5, usdc, coreKind, core, elysium, hyperliquid: network, hlAccount: opts.hlAccount, relay: opts.relay,
     verifiers, pool, batches,
     markets: MARKETS.map((m) => ({ id: m.id, coin: m.coin, asset: m.asset[network] })),
-    note: coreKind === "paper"
+    note: coreKind === "elysium"
+      ? "Cloaked Perps on Kinetiq's HyperCore read precompile and ElysiumCoreWriter (ElysiumCore), with interfaces as expected before Kinetiq published them. Test USDC anyone may mint. Development proving keys."
+      : coreKind === "paper"
       ? "Cloaked Perps with paper Hyperliquid (MockHyperCore fed real prices by the keeper) and a test USDC anyone may mint. Development proving keys. Testnet only."
       : `Cloaked Perps trading Hyperliquid ${network} through KeeperCore (the keeper places the pool's orders with a trade-only agent key, as ElysiumCoreWriter will). Test USDC anyone may mint. Development proving keys. Testnet only.`,
   };

@@ -17,6 +17,11 @@ interface IHyperCore {
     /// @notice What the pool's Hyperliquid account is worth, usd6: the float the pool's positions are margined by.
     function accountValue() external view returns (uint256);
 
+    /// @notice The pool account's actual position in `asset` on Hyperliquid, in the pool's lots (long above zero).
+    ///         The pool checks it against its own books (`reconcile`): with the read precompile this is what makes
+    ///         fills trustless, since a keeper or agent that misreports, or trades the account itself, shows up here.
+    function positionOf(uint32 asset) external view returns (int256);
+
     /// @notice Places one immediate-or-cancel order for the pool's account. The fill comes back later, by
     ///         `IHyperCoreReceiver.onFill`, as on ElysiumCoreWriter (not atomic).
     function placeOrder(uint32 asset, bool isBuy, uint64 lots, uint64 limitPx, uint64 cloid) external;
