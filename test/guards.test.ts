@@ -81,6 +81,15 @@ test("the float rule: no open the pool's Hyperliquid account couldn't margin", {
   await a.open(long(1664n));
   const [, need, value] = await env.read<readonly [bigint, bigint, bigint]>(env.dep.pool, POOL, "health");
   assert.ok(need > usd(1_990) && need <= value, `float needed ${need}`);
+
+  // The float falls short (a loss on Hyperliquid): another long is refused, but a short, which lowers the net the
+  // account must margin, still goes through at once.
+  await env.as(env.dep.core, CORE, "setAccountValue", [usd(1_000)]);
+  const b = await env.trader(env.bob);
+  await assert.rejects(b.open(long(100n)), /FloatShort/);
+  await b.open({ market: 0n, side: 0n, lots: 500n, limitPx: usd(59_900), stopPx: usd(63_000), tpPx: 0n });
+  const [, need2] = await env.read<readonly [bigint, bigint, bigint]>(env.dep.pool, POOL, "health");
+  assert.ok(need2 < need, `the short lowered what the account must hold: ${need} → ${need2}`);
 });
 
 test("the backup fund rule: no open a gap through its stop band could make the fund pay more than it has", { timeout: 300_000 }, async () => {

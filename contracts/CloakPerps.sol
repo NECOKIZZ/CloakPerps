@@ -194,11 +194,14 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
         pos.tpPx = o.tpPx;
         pos.openFee = fee;
         m.openLots += o.lots;
+        int256 netBefore = _netOf(m);
         m.pendingNet += o.long ? int64(o.lots) : -int64(o.lots);
         pos.band = int64(uint64(o.stopPx / m.bandWidth));
         _addToBand(o.market, o.long, pos.band, o.lots);
         _checkFund(o.market, o.long, pos.band);
-        _checkFloat();
+        // The float rule binds only an open that adds to what Hyperliquid must margin. One on the other side of the net
+        // lowers it, so it always goes through, even while the float is short.
+        if (_abs(_netOf(m)) > _abs(netBefore)) _checkFloat();
         queues[o.market].opens.push(o.positionCommit);
         emit OpenRequested(o.positionCommit, o.market, o.long, o.lots, o.limitPx, o.stopPx, o.tpPx);
     }
@@ -304,11 +307,19 @@ contract CloakPerps is PerpsState, IHyperCoreReceiver {
     function floatNeeded() public view returns (uint256 need) {
         for (uint256 i; i < marketIds.length; i++) {
             Market storage m = markets[marketIds[i]];
-            int256 net = int256(m.netLots) + m.pendingNet + m.strayLots;
-            uint256 abs = uint256(net < 0 ? -net : net);
+            uint256 abs = _abs(_netOf(m));
             if (abs == 0) continue;
             need += abs * core.markPx(m.asset) / m.K * floatBps / 10_000;
         }
+    }
+
+    /// @dev The market's net position on Hyperliquid once everything waiting fills: the book, orders waiting, the house's.
+    function _netOf(Market storage m) internal view returns (int256) {
+        return int256(m.netLots) + m.pendingNet + m.strayLots;
+    }
+
+    function _abs(int256 x) internal pure returns (uint256) {
+        return uint256(x < 0 ? -x : x);
     }
 
     function _checkFloat() internal view {

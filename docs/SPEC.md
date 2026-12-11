@@ -367,6 +367,62 @@ volume, move top-ups back to the canonical bridge in bulk, a day ahead. After th
 and Relay is needed only for spikes that can't wait an hour. If Kinetiq's "instant bridges" turn out to be native and
 cheap, they replace Relay for top-ups. Check their fee and trust model when the docs land.
 
+### Instant execution: the funding ladder (Dec 11)
+
+**The rule: a trade never waits for a bridge.** An order goes Elysium → intent → agent → Hyperliquid's book
+(~100 ms, per Kinetiq), against money already sitting in the pool's Hyperliquid account. Bridges only ever refill that
+money in the background, early enough that it never runs out. So the question isn't "how fast is the bridge" but
+"how early must each refill start", and that comes from how fast the account's need can rise while a refill is on its
+way.
+
+**How fast the need can rise** ([SIM-LADDER.md](SIM-LADDER.md), `LADDER=1 npm run sim:pool`; the need is margin at
+10x on the net, less the account's PnL; the largest rise within each route's door-to-door time, relative to open
+interest):
+
+| | Within 3 min (Relay) | Within 90 min (1-hour bridge) | Within 25 h (today's bridge) |
+| --- | --- | --- | --- |
+| BTC, ETH (2023–2026) | 1.6–2.5% | 3.9% | 5.4–5.8% |
+| SOL | 3.6% | 5.3% | 6.7% |
+| HYPE | 6.2% | 9.4% | 11.0% |
+| Worst crash months (2020, 2021, Oct 2025) | up to 5.2% | up to 8.0% | up to 10.1% |
+
+**The ladder.** The keeper watches the spare float (the account's value less what the float rule needs) every block,
+per market's share, and climbs one rung at a time:
+
+| Spare float (share of open interest) | What happens | Lands in | Cost |
+| --- | --- | --- | --- |
+| Above the 90-min rise (BTC/ETH 5%, SOL 6%, HYPE 10%) | Nothing. Every open fills at once | — | — |
+| Below it | **Native bridge refill**, in bulk, back to the target | ~1 hour (24 h until the upgrade, so trigger at the 25-h column) | Gas only |
+| Below the 3-min rise (BTC/ETH 3%, SOL 4%, HYPE 7%) | **Relay top-up** too, capped and rate-limited (above) | ~1 minute | 0.15% |
+| Zero | **Side-aware cap.** Opens that would add to the net wait or are refused (`FloatShort`). Closes, and opens on the other side of the net, still fill at once | — | — |
+
+Trades stay instant on every rung except the last, and on the last only for orders that would add to the risk. Built
+(Dec 11): the float rule binds only an open that adds to the net Hyperliquid must margin, so a trade that lowers it
+always goes through, even with the float short (`CloakPerps.open`, tested in `test/guards.test.ts`).
+
+**Getting paid out instantly.** A close fills on Hyperliquid at once. The money comes back to the trader from the
+pool's Elysium side: losers' deposits never leave Elysium, so they cover winners first. When winners outrun that, the
+custody contract releases USDC from the Hyperliquid account to the Elysium pool (about a minute, on the canonical way
+back; Relay is never used for money out). A trader whose payout waits on that minute still has the position closed
+and the price locked; only the USDC note arrives a minute later. The keeper keeps the Elysium side topped up the same
+way, by its own thresholds, so this is rare.
+
+**When something on the trading path fails:**
+
+| Failure | Fallback |
+| --- | --- |
+| Our keeper is down | A second agent (Kinetiq's managed signer, the registrar) approved on the same account. The intent stream is open, so any watcher can see a stalled batch |
+| Hyperliquid doesn't answer a batch | Anyone settles it as filled 0 after `BATCH_TIMEOUT` (2 min): opens refunded, closes reopened. A late fill still lands with the house |
+| Hyperliquid fills less than sent | Whole orders in turn, the rest refunded; the sliver goes to the house and is sold back |
+| Prices stale (precompile older than its bound) | The adapter refuses the read: no new opens, nothing fills at a stale price. Stops wait for a fresh mark |
+| A fill that doesn't match the account (misreport, or someone trading it) | `reconcile()` puts the market close-only |
+| Relay refuses or caps a top-up (it capped at ~$979k on Dec 11) | Split it, then the native bridge; the side-aware cap holds meanwhile |
+| Kinetiq's "instant bridges" ship | They take Relay's rung if native and cheap; Relay stays as the backup |
+
+**Today vs after the upgrade.** Today (keeper mode on testnet, 24-hour bridge): the same ladder, with the native
+rung triggered at the 25-h column. After the upgrade: the 90-min column, so the standing float can sit about 2–3
+points of open interest lower, and Relay is used only in genuine spikes.
+
 **Prices** for the stop book and for checking stops come from Hyperliquid's mark through the read precompile. Nobody
 reports a price; the sequencer attests it.
 
