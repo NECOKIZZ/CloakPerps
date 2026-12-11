@@ -214,6 +214,11 @@ early December; no address or ABI published yet):
 - **No direct money path.** No Elysium → Hyperliquid transfer is documented. The route is Elysium → HyperEVM (~24 h
   challenge period) → Hyperliquid. Back the other way is about a minute.
 
+**Kinetiq's announcement (Dec 10).** The precompiles go to testnet "in the coming days", with documentation for
+builders and traders. The same upgrade cuts native bridging from 24 hours to **1 hour**, "with the ability to execute
+instant bridges as well" (no mechanism or fee given yet). Checked on chain Dec 11: both networks are still on ArbOS 61,
+with nothing at HyperEVM's precompile addresses, so none of it is live yet. See [PRECOMPILES.md](PRECOMPILES.md).
+
 So for Cloaked Perps:
 
 **Orders.** One Hyperliquid account for the pool, bound to our contract. Each batch of voluntary orders is one net
@@ -303,14 +308,28 @@ HyperEVM, and the bridge's fee and delivery.
 
 **Collateral: a float, never a per-user bridge.** The pool keeps a buffer of USDC already in its Hyperliquid account.
 Margin notes stay on Elysium; the buffer backs them on Hyperliquid. The buffer is topped up in bulk, one transfer for
-everyone, sized ahead of demand so nobody waits 24 hours: Elysium → canonical bridge → the custody contract on
+everyone, sized ahead of demand so nobody waits for the bridge (24 hours today, 1 hour after the upgrade): Elysium → canonical bridge → the custody contract on
 HyperEVM → the Hyperliquid account. Payouts come back the other way (account → custody contract → Elysium pool) in
 about a minute.
 
 **How big** ([SIM-POOL.md](SIM-POOL.md)): margin at 10x on the net of everyone's positions, plus the account's worst
 fall within any 24 hours. In the pool simulation (65% of traders long, 10x at most) that came to **9–12% of open
 interest** in today's market, and up to **14%** in the worst months on record (BTC, March 2020; SOL, May 2021). So $1M
-of open positions needs about $120k to $150k on Hyperliquid. The float caps open interest: an open that would push the requirement past the float
+of open positions needs about $120k to $150k on Hyperliquid.
+
+**With the 1-hour bridge, the float barely shrinks** ([SIM-POOL-1H.md](SIM-POOL-1H.md), `REFILL_HOURS=1 npm run
+sim:pool`). Most of it is the margin itself, not the cushion for the refill wait:
+
+| | 24-hour refill | 1-hour refill |
+| --- | --- | --- |
+| Today's market, Jan 2023 to Oct 2026 (BTC, ETH, SOL, HYPE) | 9.3–12.4% | 8.7–10.9% |
+| Worst months on record | up to 14.2% (SOL, May 2021) | up to 13.2% (BTC, March 2020) |
+
+The margin at 10x on the net is about 10% of the net by itself. What the 1-hour bridge buys is speed of refill, not a
+smaller float: the pool can run closer to its cap and top up within the hour, without paying Relay's 0.15%. To shrink
+the float itself, the pool's account would have to run above 10x on its net, which is more risk, not less.
+
+The float caps open interest: an open that would push the requirement past the float
 is refused. *Open: who funds the float before the pool has fees.*
 
 **When the float runs short: top up through Relay in seconds (Dec 11).** The float stays the main path. It's
@@ -344,7 +363,9 @@ How it fits custody:
   and it's the signal to raise the standing float.
 
 Rule of thumb: keep the float sized for normal days (the 9–14% above); use Relay for spikes; once the pool has steady
-volume, move top-ups back to the canonical bridge in bulk, a day ahead.
+volume, move top-ups back to the canonical bridge in bulk, a day ahead. After the upgrade, "an hour ahead" is enough,
+and Relay is needed only for spikes that can't wait an hour. If Kinetiq's "instant bridges" turn out to be native and
+cheap, they replace Relay for top-ups. Check their fee and trust model when the docs land.
 
 **Prices** for the stop book and for checking stops come from Hyperliquid's mark through the read precompile. Nobody
 reports a price; the sequencer attests it.

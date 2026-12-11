@@ -32,7 +32,10 @@ const TP_SHARE = 0.5; // traders who set a take-profit
 const FAST_SLIP = 0.0005;
 const FILL_DELAY_MS = 5_000; // a stop's order fills within 5 s of the price reaching it
 const HL_MARGIN_LEVERAGE = 10; // the float keeps the pool's account at 10x or less on its net
-const REFILL_MIN = 24 * 60;
+// How long a refill from Elysium takes. 24 h today (the canonical bridge's challenge period); Kinetiq has announced
+// 1 h with the precompile upgrade. REFILL_HOURS=1 npm run sim:pool writes docs/SIM-POOL-1H.md.
+const REFILL_HOURS = Number(process.env.REFILL_HOURS ?? 24);
+const REFILL_MIN = REFILL_HOURS * 60;
 
 interface Scenario { name: string; from: string; until: string; coins: string[] }
 const SCENARIOS: Scenario[] = [
@@ -232,14 +235,14 @@ async function run(c: Coin, s: Scenario, mode: Fill, seed: number): Promise<Resu
     for (const p of open) oi += p.size * k.c;
     oiSum += oi;
 
-    // The float must cover initial margin on the net, plus the account's fall from its highest point in the last 24 h
+    // The float must cover initial margin on the net, plus the account's fall from its highest point in the last REFILL_HOURS
     // (a refill sent at that peak lands only now). A monotonic deque keeps the window's maximum.
     hlHistory.push(hlPnl);
     while (peaks.length && hlHistory[peaks.at(-1)!]! <= hlPnl) peaks.pop();
     peaks.push(i);
     while (peaks[0]! < i - REFILL_MIN) peaks.shift();
-    const worst24 = Math.max(0, hlHistory[peaks[0]!]! - hlPnl);
-    floatNeeded = Math.max(floatNeeded, (Math.abs(netSize) * k.c) / HL_MARGIN_LEVERAGE + worst24);
+    const worstWindow = Math.max(0, hlHistory[peaks[0]!]! - hlPnl);
+    floatNeeded = Math.max(floatNeeded, (Math.abs(netSize) * k.c) / HL_MARGIN_LEVERAGE + worstWindow);
   }
   for (const p of open) close(p, candles.at(-1)!.c);
   fundMin = Math.min(fundMin, fundBal);
@@ -279,7 +282,7 @@ async function main() {
   out("**Backup fund needed:** the deepest the fund goes below zero, starting empty, after taking the fees and paying");
   out("every deficit. Over a long run the fees build up a cushion, so **worst day** also shows the deficits of the single");
   out("worst day alone: the fund must hold at least that at any time. **Float needed:** what the pool's Hyperliquid account must hold: margin at 10x on the net of");
-  out("everyone's positions, plus its worst fall within any 24 hours, the time a refill from Elysium takes.");
+  out(`everyone's positions, plus its worst fall within any ${REFILL_HOURS} hour${REFILL_HOURS === 1 ? "" : "s"}, the time a refill from Elysium takes.`);
   out();
   out("All amounts are relative to the average open interest, so they scale: at $10M open, multiply by 10.");
 
@@ -301,7 +304,7 @@ async function main() {
       seed++; // the same traders for both fills, new ones per coin
     }
   }
-  const file = join(ROOT, "docs", "SIM-POOL.md");
+  const file = join(ROOT, "docs", REFILL_HOURS === 24 ? "SIM-POOL.md" : `SIM-POOL-${REFILL_HOURS}H.md`);
   writeFileSync(file, lines.join("\n") + "\n");
   console.log(`wrote ${file}`);
 }

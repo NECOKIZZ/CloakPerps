@@ -2,7 +2,12 @@
 
 Kinetiq's HyperCore read precompile and ElysiumCoreWriter are not published yet. Checked Dec 3, 2026: there's no
 address, ABI, action ids or callback signature. Kinetiq's docs say they ship in an ArbOS upgrade "about four weeks
-after mainnet". Mainnet launched Nov 9, so that's around Dec 7. This page says what is built against them already,
+after mainnet". Mainnet launched Nov 9, so that's around Dec 7.
+
+**Dec 10:** Kinetiq announced the precompiles go to testnet "in the coming days", with documentation, and that the
+same upgrade cuts native bridging from 24 hours to 1 hour, with instant bridges as an option. **Dec 11, on chain:**
+testnet and mainnet both still report ArbOS 61 (`ArbSys.arbOSVersion()` returns 116, i.e. 55 + 61), and there's no
+code at `0x…0800`–`0x…0811`. The day testnet's ArbOS version changes is the day to start the checklist below. This page says what is built against them already,
 what was assumed, and what to change on the day they ship.
 
 ## What's built
