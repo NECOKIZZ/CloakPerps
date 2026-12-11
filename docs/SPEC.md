@@ -313,6 +313,39 @@ interest** in today's market, and up to **14%** in the worst months on record (B
 of open positions needs about $120k to $150k on Hyperliquid. The float caps open interest: an open that would push the requirement past the float
 is refused. *Open: who funds the float before the pool has fees.*
 
+**When the float runs short: top up through Relay in seconds (Dec 11).** The float stays the main path. It's
+instant, costs nothing per trade, and needs no outside party. But when demand outruns it (a rush of opens, or a big
+move eating the cushion), waiting a day for the canonical bridge would mean refusing opens. Relay closes that gap.
+It's the bridge Unseen uses for its own Elysium → Hyperliquid funding ("then through Relay's bridge", unseen.money/docs).
+
+Measured on Relay's live API (Dec 11, `api.relay.link/quote`). Relay lists Elysium (99901), HyperEVM (999) and
+Hyperliquid (1337), and delivers straight into a Hyperliquid account, with no HyperEVM hop:
+
+| Route | $1,000 | $50,000 | $250,000 | Time (Relay's estimate) |
+| --- | --- | --- | --- | --- |
+| Elysium USDC → Hyperliquid USDC | $1.52 fee (0.15%) | $75 (0.15%) | $375 (0.15%) | ~1 s |
+| Hyperliquid USDC → Elysium USDC | $0.22 (0.02%) | $10 (0.02%) | n/a | ~1 s |
+
+Capacity: Relay refused $1M ("Max amount is $978,790 USD. Liquidity is temporarily limited."), so a single top-up
+is good to about $250k–$900k today. Above that, split it or fall back to the canonical bridge.
+
+How it fits custody:
+- **In (Elysium → the pool's Hyperliquid account): allowed, as an emergency top-up.** The recipient is the custody
+  contract's own Hyperliquid account, so the money lands where the canonical route would have put it, a day sooner.
+  The trust is different, though. Relay's order (recipient, amount) is made off-chain, so the Elysium pool can't
+  check on-chain that a Relay deposit is addressed to our account. So: a keeper requests the quote; the pool pays
+  only to Relay's deposit contract; each top-up has a size cap and a rate limit (a day's worth of float at most);
+  and the pool books it as "in transit" until the account's balance, read back through the precompile, shows it
+  arrived. A wrong quote loses at most one capped top-up, never the float.
+- **Out (Hyperliquid → Elysium): stays on the canonical route.** The custody contract's guarantee is that money
+  leaves only for our Elysium pool, by code. A Relay withdrawal would have to trust an off-chain order for the
+  recipient, which breaks that guarantee. The canonical way back is already about a minute.
+- **Fees:** 0.15% on a top-up is paid by the pool, not by the trader who triggered it. It's a cost of running short,
+  and it's the signal to raise the standing float.
+
+Rule of thumb: keep the float sized for normal days (the 9–14% above); use Relay for spikes; once the pool has steady
+volume, move top-ups back to the canonical bridge in bulk, a day ahead.
+
 **Prices** for the stop book and for checking stops come from Hyperliquid's mark through the read precompile. Nobody
 reports a price; the sequencer attests it.
 
