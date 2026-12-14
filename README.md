@@ -32,6 +32,7 @@ docs/PROTOCOL.md      how it's built: notes, proofs, a position's life on chain,
 docs/SECURITY.md      every function, who can call it, what can go wrong, and the tests for each
 docs/SIM-GAPS.md      what price history says about gaps past a stop (generated)
 docs/SIM-POOL.md      the pool on real price history: backup fund and float (generated)
+docs/COMPETITORS.md   ShieldTX and Silhouette: how they differ from us, and what to take
 circuits/             the four proofs (circom): open, own, claim, spend
 contracts/            the pool (CloakPerps.sol + PerpsBatches.sol on one storage, PerpsState.sol), the margin tree,
                       KeeperCore (Hyperliquid via the keeper) and a mock
