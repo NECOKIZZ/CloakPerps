@@ -497,7 +497,7 @@ anyone compare.
 
 - Each market's prices are cut into **levels**: its cell edges (BTC's are $150 apart). Long stops and short stops have
   separate levels.
-- There are **three key holders**: Cloak, Rooq and one independent party. For every market, side, level and version,
+- There are **three key holders**: Cloak, Gloam and Rooq (decided Dec 15). For every market, side, level and version,
   each holder makes its own ML-KEM-768 key pair. It publishes the public key and commits `keccak(seed)` on chain. The
   public keys are served off chain; one Merkle root per market, side and version goes on chain.
 - A long's level is **released** when the mark falls to that level's top edge. A short's is released when the mark
@@ -607,7 +607,8 @@ down. What stays visible: each stop's band, the stops of a level once the market
   post-quantum memos measure about 205k gas for 4.5 KB, so roughly 150k to 200k gas more per open. Unmeasured for us.
 - Off chain: public keys for every level. BTC at $150 levels, 30% either side of the price, is about 360 levels a side:
   about 430 KB of public keys per holder, side and version.
-- Each holder runs its keys and a release service. Rooq as a holder fits the CloakxRooq build.
+- Each holder (Cloak, Gloam, Rooq) runs its keys and a release service on its own servers, so no one outage or
+  breach reaches two of them.
 - A slightly bigger `open` proof (the commitment and the band). No ML-KEM inside any circuit.
 
 ## 13. CloakxRooq perps against Unseen (Dec 15)
@@ -617,6 +618,7 @@ privacy design. This section is that product against Unseen (unseen.money), its 
 what it does better, and the order of work.
 
 **Decided (Dec 15):**
+- **The stop key holders are Cloak, Gloam and Rooq**, two of three to release a level (section 12).
 - **Wait for Elysium's precompiles.** Launch on ElysiumCore when they ship (PRECOMPILES.md). No HyperEVM pool, and no
   KeeperCore launch.
 - **No new markets or products for now:** no stock markets, outcome markets or public API.
