@@ -440,16 +440,17 @@ reports a price; the sequencer attests it.
    next.*
 5. **Hyperliquid through ElysiumCoreWriter**: when the precompiles (or their testnet) are available, replacing
    KeeperCore.
-6. **Hidden stops** (section 12). *The split is done (Dec 2): CloakPerps 14.3 kB and PerpsBatches 18.5 kB, both
+6. **Hidden stops** (section 12: sealed to price levels, unreadable by anyone, us included, before the market
+   reaches them). *The split is done (Dec 2): CloakPerps 14.3 kB and PerpsBatches 18.5 kB, both
    under the 24.6 kB limit, sharing one storage (PerpsState).*
 7. **Audit** of the circuits and contracts, then mainnet with low caps.
 
-The order of work from here, measured against Unseen and with post-quantum proofs, is section 13.
+The order of work from here, for the CloakxRooq build against Unseen, is section 13.
 
 ## 11. What stays public, stated plainly
 
 - Each position's market, side, size in lots, entry, stop bucket and take-profit bucket (if on the book; after section
-  12, only a coarse band), as an anonymous
+  12, only a coarse band until the market reaches the stop's level), as an anonymous
   one-off entry.
 - The stop book and the take-profit book (sizes per price bucket) and the account's total position on Hyperliquid.
 - That margin came from Gloam's vault.
@@ -475,33 +476,67 @@ followed: [SECURITY.md](SECURITY.md).
   the chain first), and receipts anyone can check in their own browser (as Cloak's `CloakReceiptCheck`). Passkey
   accounts wait on the Turnkey partnership.
 
-## 12. Hidden stops (planned, not built)
+## 12. Hidden stops: sealed until the price reaches them (planned, not built)
 
 Today each position's stop and take-profit sit on a public board, so anyone can fire them, but anyone can also see
 them. A public stop with a public size gives away a lower bound on the deposit, and a trader's habitual stop and
-take-profit can link their positions. This section hides them from the public without slowing closes and without
-weakening isolation.
+take-profit can link their positions.
 
-### The locked box
+The aim (Dec 15): **nobody can read a stop before the market reaches it.** Not the public, not our keepers, not Rooq's
+operators. A stop still fires at its exact price, firing needs no one's permission, a stop still fires if every
+operator is down, and nothing in it falls to a quantum computer.
 
-- At open, the trader's device encrypts `(stop, take-profit, salt)` and posts it with the order. It's encrypted
-  separately to each keeper's key, so any keeper can read it and a lost key blocks nothing. It lives on chain, so a
-  keeper that restarts rebuilds the whole stop book from the chain alone.
-- The order carries `stopCommit = Poseidon(stop, tp, salt)` instead of the plain stop.
-- The `open` proof checks the safety rules (leverage cap, loss at the stop) against the
-  hidden stop and proves the commitment matches. Isolation holds exactly as before.
-- No 2-of-3 threshold key for now. Running keepers hold the decrypted stops in memory anyway, as an exchange's
-  matching engine does, so a hacked keeper leaks them either way; what a threshold would add is availability, and
-  separate encryption to each keeper gives that without a key-splitting setup. Revisit if independent operators run
-  keepers.
+### Why the operator usually sees every stop
 
-### Firing is a reveal, not a proof
+Something has to compare each stop with the price. On every exchange, and at Unseen, that's the operator's server,
+so it holds every stop in the clear. This section's first draft did the same with our keepers. The way out is to not
+compare in secret at all: seal each stop so that it **can only be opened once the price has reached it**, and then let
+anyone compare.
 
-- When the mark crosses a stop, a keeper sends `(stop, tp, salt)`. The contract recomputes the commitment and checks
-  the mark is past the level: one hash per position, no proving, as fast as firing a public cell today.
-- Many fires go in one transaction and net into the next batch.
-- The commitment stops a keeper firing a position at a level the trader didn't set.
-- Take-profits: the owner fires their own (they want to), and keepers can too.
+### Price-level keys
+
+- Each market's prices are cut into **levels**: its cell edges (BTC's are $150 apart). Long stops and short stops have
+  separate levels.
+- There are **three key holders**: Cloak, Rooq and one independent party. For every market, side, level and version,
+  each holder makes its own ML-KEM-768 key pair. It publishes the public key and commits `keccak(seed)` on chain. The
+  public keys are served off chain; one Merkle root per market, side and version goes on chain.
+- A long's level is **released** when the mark falls to that level's top edge. A short's is released when the mark
+  rises to its bottom edge. At that moment every stop in the level is within one cell of the mark.
+
+### Sealing a stop (the trader's device, at open)
+
+- Pick a random key `k`. Encrypt `(stop, take-profit, salt)` under `k` with AES-256-GCM.
+- Split `k` two-of-three (Shamir), and seal share `i` to holder `i`'s key for that side and level with ML-KEM-768.
+- Post the box and the three sealed shares with the order. Nothing says which level they're sealed to: an ML-KEM
+  ciphertext doesn't show which public key it was made for.
+- The order carries `stopCommit = Poseidon(stop, tp, salt)` in place of the plain stop. The `open` proof checks the
+  safety rules (leverage cap, loss at the stop) against the hidden stop, outputs its public band, and proves the
+  commitment matches. Isolation holds exactly as before.
+- The proof can't check the seal (ML-KEM inside a circuit is out of reach). A seal that doesn't open only hurts its
+  own position (below).
+- Take-profits are sealed the same way, to the levels on the other side of the entry.
+
+### Release and fire
+
+- When the mark (the read precompile) reaches a level's edge, each holder posts that level's seed. The contract
+  checks it against the committed `keccak(seed)`, and that the mark has reached the level.
+- Once two of the three seeds are out, **anyone** can open `k` for every stop sealed to that level. They find them by
+  trying every sealed stop of that market and side whose band covers the level. With the wrong key ML-KEM returns a
+  random key and the AES-GCM tag fails, so it takes milliseconds for hundreds of positions.
+- **Firing is a reveal.** Anyone posts `(stop, tp, salt)`; the contract recomputes the commitment and checks the mark
+  is past the stop. That's one hash per position, no proof. Many fires go in one transaction and net into the next
+  batch. Keepers have no special role: bots and the trader can fire too.
+- A released level's keys are spent. Every position opened after that seals to the level's next version, whose public
+  keys are published ahead of time.
+
+### What anyone can see, and when
+
+- **Before the market reaches a level:** only the band. No one holder can open anything. Two holders working together
+  could open every stop, as two signers of a two-of-three multisig can move its money. Three-of-three is the stronger
+  setting; it leans harder on the band's edge for liveness.
+- **After a level is released:** that level's stops are public, as the market is right there. If the price touches
+  the level and turns back, the stops in it that didn't fire stay readable: one cell of stops, near the mark, after
+  the market went there.
 
 ### The band, and its edge
 
@@ -510,57 +545,83 @@ weakening isolation.
   $90k–$92k", which isn't enough to hunt a level.
 - The contract caps total size per band (the backup fund rule already counts stops in bands), so a stack of stops
   firing at once can't gap Hyperliquid past what the backup fund can cover.
-- **While the price is inside the band, only keepers fire**, at the exact stop. Nobody else can touch the position.
+- **While the price is inside the band**, a stop fires at its exact price once its level is released.
 - **Once the price is past the band's far edge** (below $90,000 for that long), the stop has certainly been crossed,
   so **anyone** can fire the position at the market price. No secret is needed: the band is public. This is the
-  safety net for the day our keepers fail: backup keepers run our code, so one bad update can take them all down
-  together.
+  safety net for the day the key holders fail to release.
 - Whoever fires past the edge gets a small reward from the position, as liquidation bots are paid on lending apps, so
-  bots watch. Keepers normally fire first anyway.
+  bots watch.
 
 | | The stop fires at |
 | --- | --- |
-| Keepers working (normal) | the exact stop, $91,000 |
-| Keepers down, with the edge rule | about $90,000, a bit late |
-| Keepers down, no edge rule | nothing fires until a keeper is back: $88k, $85k, $80k… |
+| Two holders release (normal) | the exact stop, $91,000 |
+| Fewer than two release, with the edge rule | about $90,000, a bit late |
+| Fewer than two release, no edge rule | nothing fires: $88k, $85k, $80k… |
+
+### A seal that doesn't open
+
+A trader who seals garbage, or seals to the wrong level, hides their stop even from its release. It then fires at the
+band's far edge, from that position's own deposit: the open rule keeps the deposit able to pay down to the band edge
+plus G. Nobody else carries it, so there's nothing to gain by it.
 
 ### Who pays for a late stop
 
 The trader, from that position's deposit, as with a public stop (section 5): a hidden stop fires at its price, or at
-the mark if the market is already past it. If our keepers are down and the price crosses the band's far edge, anyone
-may fire the position there; the open rule keeps the deposit able to pay down to the band edge plus G, so the fund
-only pays past that. That's why
-the fund rule counts stops by band (section 6): the band edge bounds how late a missed stop can be fired.
+the mark if the market is already past it. If the release doesn't come and the price crosses the band's far edge,
+anyone may fire the position there; the fund only pays past the band edge plus G. That's why the fund rule counts
+stops by band (section 6): the band edge bounds how late a missed stop can be fired.
 
-### Keepers and speed
+### Speed
 
-- Run two or three keepers, on different servers and providers. They fire every stop at its exact price day to day.
+- A release is one transaction per holder: a 32-byte seed and one hash check. The holders watch the precompile's mark
+  and post the moment a level is reached, so a stop fires a block or two after the mark reaches its level.
 - Stops don't wait for a batch: a fire closes its positions at once, and the house resends whatever Hyperliquid
   didn't fill as soon as each answer comes back.
-- Until ElysiumCoreWriter ships, the keeper's price feed is the bottleneck: feed the mark fast and fire on it at once.
+
+### Unseen, our first draft, and this, compared
+
+| | Unseen | First draft (keepers hold stops) | Sealed to price levels |
+|---|---|---|---|
+| Who can read a stop before the price reaches it | Its relayer, always, alone | Every keeper | Nobody alone; two of the three holders together |
+| Can the operator trade ahead of the stops | Yes | Yes | No: when a level opens, everyone sees it at once |
+| Can the operator fire at a level the trader didn't set | Nothing on chain prevents it | No: the commitment | No: the commitment |
+| Who can fire | The relayer only | Keepers in the band, anyone past its far edge | Anyone once the level opens; anyone past the far edge |
+| If the operators are all down | Stops don't fire (no backstop described) | Fire at the band's far edge | Fire at the band's far edge |
+| What the public sees | Nothing | The band | The band, and one level's stops once the market reaches it |
+| Post-quantum | Not claimed | Depends on how the keepers' copies are sealed | Yes: ML-KEM-768, Keccak, Shamir |
+
+Unseen's stops are hidden from the public only, and rest on one company's server. The sealed design hides them from
+us as well, and keeps the two guarantees Unseen doesn't have: a commitment no operator can fire around, and a backstop
+that works with every operator down.
 
 ### What we can then claim
 
-Nobody public sees who traded, how much they put in, how leveraged they are, or where their stop is, and one trader's
-loss never reaches another's, even if every keeper we run goes down. Our keepers see exact stops, as an exchange does,
-and could in principle trade ahead of them; we say so rather than claim "fully private". The band still shows
-clusters of stops; for BTC and ETH the pool is small next to Hyperliquid's liquidity, so hunting them is expensive.
-Each order's size and direction stay public (the batch needs them), and so does each stop's band (the risk caps need
-it).
+Nobody, us included, can read where a stop is until the market gets there. Nobody public sees who traded, how much
+they put in or how leveraged they are, and one trader's loss never reaches another's, even if every operator goes
+down. What stays visible: each stop's band, the stops of a level once the market has reached it, and (until section
+13's step 5) each order's size and direction. Two key holders together could read every stop, and we say so.
 
-### Costs and order of work
+### Costs
 
-- Keepers see the exact stops. One on-chain hash per fired position. A slightly bigger `open` proof: a little slower to
-  open, no slower to close. New proving keys and verifiers.
-- Order: launch testnet as it is (public stops) → split the contract (about 150 bytes of room left) → build hidden
-  stops: the commitment, band and encrypted memo in `open`, reveal-to-fire, the band-edge backstop with its reward,
-  and immediate resend on fires.
+- On chain per position: three ML-KEM-768 ciphertexts (1,088 bytes each) and the AES box, about 3.4 KB. Cloak's
+  post-quantum memos measure about 205k gas for 4.5 KB, so roughly 150k to 200k gas more per open. Unmeasured for us.
+- Off chain: public keys for every level. BTC at $150 levels, 30% either side of the price, is about 360 levels a side:
+  about 430 KB of public keys per holder, side and version.
+- Each holder runs its keys and a release service. Rooq as a holder fits the CloakxRooq build.
+- A slightly bigger `open` proof (the commitment and the band). No ML-KEM inside any circuit.
 
-## 13. Ahead of Unseen: the build plan (Dec 15)
+## 13. CloakxRooq perps against Unseen (Dec 15)
 
-Unseen (unseen.money) is the closest product to this one: private-funded perps on Hyperliquid's book, with the money
-in a private vault on Elysium. This section says where it stands, what it does better today, and what we build, in
-order, to be ahead on privacy, post-quantum security and trust, and level on product.
+Cloaked Perps is being built with Rooq: Cloak's engine (Hyperliquid's book through ElysiumCoreWriter) with Rooq's
+privacy design. This section is that product against Unseen (unseen.money), its closest rival: where Unseen stands,
+what it does better, and the order of work.
+
+**Decided (Dec 15):**
+- **Wait for Elysium's precompiles.** Launch on ElysiumCore when they ship (PRECOMPILES.md). No HyperEVM pool, and no
+  KeeperCore launch.
+- **No new markets or products for now:** no stock markets, outcome markets or public API.
+- **Accounts move to post-quantum once Project Afterlight phase 3 is live.**
+- **Hidden stops that not even the keepers can read** (section 12).
 
 ### Unseen, as read on Dec 14
 
@@ -587,13 +648,11 @@ mainnet. docs.unseen.money doesn't resolve, and no source repository or audit is
 
 | | Unseen | Us | What we do about it |
 |---|---|---|---|
-| Live | Yes | Nothing deployed | Step 1 |
-| Execution without Kinetiq's precompiles | Its pool is on HyperEVM, where CoreWriter exists | KeeperCore: the keeper reports fills until ElysiumCoreWriter ships | Step 1: ship on KeeperCore with `reconcile`, swap in ElysiumCore the day it ships (PRECOMPILES.md) |
-| Stops hidden from the public | Yes, on the relayer | Public cells | Step 4 (section 12), with an on-chain commitment and the band-edge backstop, so no single server holds them |
-| Crossed orders | Cross at the middle of Hyperliquid's book | Cross inside the pool at Hyperliquid's fill price (`_settle`) | Step 5 |
-| Markets | 4 crypto, 10 HIP-3 stock and index, outcome markets | 4 crypto | Step 5 |
-| Limit orders | Rest for up to 30 days | An order whose limit the mark has passed is cancelled at the flush | Step 5 |
-| API | Public, documented | SDK only | Step 5 |
+| Live | Yes, on HyperEVM's CoreWriter | Waiting for Elysium's precompiles | Step 1, the day they ship |
+| Stops hidden from the public | Yes, on its relayer | Public cells | Step 2: sealed to price levels, hidden from us too (section 12) |
+| Crossed orders | Cross at the middle of Hyperliquid's book | Cross inside the pool at Hyperliquid's fill price (`_settle`) | Step 4 |
+| Limit orders | Rest for up to 30 days | An order whose limit the mark has passed is cancelled at the flush | Step 4 |
+| Markets, outcome markets, API | 14 markets, outcome markets, a public API | 4 crypto markets, the SDK | Not now (decided Dec 15) |
 
 ### Where we are ahead, and stay ahead
 
@@ -601,84 +660,73 @@ mainnet. docs.unseen.money doesn't resolve, and no source repository or audit is
 |---|---|---|
 | Linking a trader's positions | One alias holds every trade and its P&L history | Each position is a one-off note; nothing links two (built) |
 | Deposit and leverage | Public (hidden margin hides part, and its server knows how much) | Private (built) |
-| Stops | The relayer holds them; nothing on chain backs them | A commitment on chain, a public band, anyone fires past its far edge (step 4) |
-| Order size and side | Public per alias | Public per one-off order today; hidden, with only the batch's net public (step 6) |
+| Stops | Its relayer reads them all, and nothing on chain backs them | Nobody reads them before the price arrives; a commitment and a band backstop (step 2) |
+| Order size and side | Public per alias | Public per one-off order today; only each batch's net after step 5 |
 | Proofs | UltraHonk on BN254: forgeable by a quantum computer | Hash-based (step 3) |
 | Memos | Not named | AES-256 under the owner's secret: no key exchange a quantum computer can break (built) |
 | Custody | Upgradeable proxies, admin not named | PoolCustody: money out only to the pool, agents behind a delay (built); verifiers immutable (step 7) |
 
 ### The plan, in order
 
-**1. Testnet, live, as built.** Deploy (TESTNET.md), run the keeper and the relay, open it to testers. Run
-`reconcile` after every feed. Don't wait for ElysiumCoreWriter; PRECOMPILES.md is the checklist for the day it ships.
-*Done when:* a tester deposits, opens, fires a stop, closes, claims and withdraws on Elysium testnet with real
-Hyperliquid testnet fills.
+**1. Elysium's precompiles.** Follow PRECOMPILES.md the day testnet's ArbOS version changes: real signatures into
+`IElysium.sol`, `MockElysium` to match, bind PoolCustody's account, deploy with `coreKind: "elysium"`, then the custody
+trial and a small round trip. *Done when:* a tester deposits, opens, fires a stop, closes, claims and withdraws on
+Elysium testnet, with fills from Hyperliquid testnet through ElysiumCoreWriter and `reconcile` reading the real
+position.
 
-**2. The account secret, post-quantum.** Today the secret is `keccak(signature)` from the wallet
-(`app/src/account.ts`). A wallet's public key is on chain from its first deposit, so a quantum computer that recovers
-its private key could sign again, read every memo and spend every note. That record is already public, so this goes
-first.
-- New accounts start from a passkey's PRF output or a random 32-byte seed the trader backs up. Never from a
-  signature.
-- A one-step move for existing accounts: spend each note into the new owner (an `open`/`spend` to a new `ownerPk`).
-- Memos stay AES-256-GCM under a key derived from the secret: already post-quantum.
-
-*Done when:* a new account can't be rebuilt from anything a wallet signs, and the move is tested end to end.
+**2. Hidden stops, sealed to price levels (section 12).** The commitment and band in `open`, the three holders' level
+keys and their release, reveal-to-fire by anyone, the band-edge backstop and its reward, an immediate resend on fires.
+*Done when:* before the market reaches a level, no single holder (us included) can read a stop in it; a stop fires at
+its exact price once two holders release, and past the band's far edge when they don't.
 
 **3. Post-quantum proofs, on Gloam's prover.** Gloam's hash-based system (gloam-pq v1, MIT: Spartan plus a
 Ligero-style hiding commitment, Keccak only, no trusted setup, about 100 bits proven in the unique-decoding regime)
-reads Circom R1CS and keeps Poseidon over BN254's field. Our four circuits are Circom with that Poseidon, so they move
+reads Circom R1CS and keeps Poseidon over BN254's field. Our circuits are Circom with that Poseidon, so they move
 without a rewrite: same circuits, same public inputs, new prover and verifier.
 - Build each circuit's blob for the gloam-pq prover; generate the Solidity verifiers from Gloam's
   `contracts/src/verifiers/pq/`; run the prover in the browser as wasm.
 - **Budget.** Gloam's transfer circuit (6,270 constraints) gives a 152 KB proof and 8.5M gas to verify. Elysium takes
   95 KB per transaction, so a proof is written on chain in parts first (`GloamProofStage`, about 16M gas), then sent.
   Every action with a proof (open, close request, claim, spend) has to fit under Elysium's 32M gas a transaction
-  (Gloam's relay sends at most 25M), so circuits stay small. Not yet measured for ours. Fires, flushes and fills carry no proof and cost what they cost today.
+  (Gloam's relay sends at most 25M), so circuits stay small. Not yet measured for ours.
 - **Never wrap the proof in Groth16 for cheaper gas.** That brings the pairing back.
 - The development Groth16 keys and the trusted-setup ceremony (PROTOCOL.md, "Not in v0") drop out of the plan.
 
 *Done when:* `npm test` runs end to end on gloam-pq proofs, and each action's gas is measured on an Elysium fork.
 
-**4. Hidden stops (section 12), post-quantum from the start.** As section 12 describes: `stopCommit` in the open proof,
-a public band, reveal-to-fire, the band-edge backstop with its reward, an immediate resend on fires. One change: the
-keepers' copies of `(stop, tp, salt)` are sealed with ML-KEM-768 and X25519 together, as Cloak seals payments, never
-with an elliptic-curve key alone. A stop is useful to someone for as long as the position is open, and the ciphertext
-is on chain for good.
-
-*Done when:* the public sees only a band, a stop fires at its exact price with keepers up, and past the band's far
-edge with them down.
-
-**5. Level on product.** Each of these is independent of the others:
+**4. Better fills, same markets.**
 - **Cross at the middle of the book.** The crossed part of a batch settles at Hyperliquid's mid from the read
-  precompile (the keeper's feed until it ships); only the net part takes Hyperliquid's fill price.
-- **HIP-3 stock and index markets.** An asset id, `K`, cell and band widths per market, run through the simulations
-  first (SIM-GAPS.md: a stock gaps at the open, so its G and caps differ). Higher initial margin over the weekend.
+  precompile; only the net part takes Hyperliquid's fill price.
 - **Resting limit orders.** An order whose limit hasn't been reached waits in its market instead of being cancelled at
   the flush, and joins a batch when the mark reaches it.
-- **A public API** over the relay, with the same checks the relay runs today.
 
-**6. Hidden order size and side.** Today each order's size and side are public, though no one can link two orders.
+**5. Hidden order size and side.** Today each order's size and side are public, though no one can link two orders.
 The aim is that the public sees only each batch's net order and its fill.
-- The open proof outputs `orderCommit = Poseidon(side, lots, limit, salt)` in place of the plain order, and seals the
-  order to the keepers (as in step 4).
-- The keeper proves the batch: the committed orders net to the order it sends Hyperliquid. With up to 96 orders a
-  batch, that's about 96 Poseidon openings, a few tens of thousands of constraints: measure it against step 3's
-  budget before building.
+- The open proof outputs `orderCommit = Poseidon(side, lots, limit, salt)` in place of the plain order.
+- The batch is proven: the committed orders net to the order sent to Hyperliquid. With up to 96 orders a batch, that's
+  about 96 Poseidon openings, a few tens of thousands of constraints: measure it against step 3's budget first.
+- Who builds that proof is the open question. It needs the orders in the clear, so whoever proves a batch sees its
+  orders. Section 12's approach doesn't carry over, since a batch can't wait for a price.
 - `claim` works out gain or loss inside the proof from the private size and the public fill, close and funding
   figures.
-- **Open problems.** The backup fund rule and the per-band caps count sizes; with hidden sizes they need committed
-  totals per band, updated by proof (as Rooq folds hidden open-interest changes). A batch with one order still shows
-  that order on Hyperliquid. Partial fills hand out whole orders in turn, which needs the keeper to prove the
-  allocation.
+- **Also open:** the backup fund rule and the per-band caps count sizes; with hidden sizes they need committed totals
+  per band, updated by proof (as Rooq folds hidden open-interest changes). A batch with one order still shows that
+  order on Hyperliquid. Partial fills hand out whole orders in turn, and that allocation has to be proven too.
+
+**6. Post-quantum accounts, once Project Afterlight phase 3 is live.** Today the secret is `keccak(signature)` from
+the wallet (`app/src/account.ts`). A wallet's public key is on chain from its first deposit, so a quantum computer
+that recovers its private key could sign again, read every memo and spend every note.
+- New accounts start from a passkey's PRF output or a random 32-byte seed the trader backs up. Never from a
+  signature.
+- A one-step move for existing accounts: spend each note into the new owner.
+- Memos stay AES-256-GCM under a key derived from the secret: already post-quantum.
 
 **7. Before mainnet.** Verifiers are immutable: no proxy and no `setVerifier` on any path money takes. Admin powers
 are named, timelocked and listed. Every contract is source-verified. An outside audit of circuits and contracts.
 
 ### What we can then say, plainly
 
-No one public sees who trades, how much they put in, their leverage, where their stops are, or which positions belong
-together; after step 6, not even each order's size or side, only each batch's net. The proofs that move money and the
-sealed data on chain hold against a quantum computer. Our keepers see exact stops and orders, as an exchange's matching
-engine does, and we say so. Wallets, Hyperliquid's accounts and the chains themselves still sign with elliptic curves,
-which no contract of ours can change.
+No one public sees who trades, how much they put in, their leverage or which positions belong together, and nobody,
+us included, can read a stop before the market reaches it. After step 5, the public sees only each batch's net order.
+The proofs that move money and the sealed data on chain hold against a quantum computer. Wallets, Hyperliquid's
+accounts and the chains themselves still sign with elliptic curves, which no contract of ours can change.
