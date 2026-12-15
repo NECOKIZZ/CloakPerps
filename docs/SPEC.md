@@ -444,6 +444,8 @@ reports a price; the sequencer attests it.
    under the 24.6 kB limit, sharing one storage (PerpsState).*
 7. **Audit** of the circuits and contracts, then mainnet with low caps.
 
+The order of work from here, measured against Unseen and with post-quantum proofs, is section 13.
+
 ## 11. What stays public, stated plainly
 
 - Each position's market, side, size in lots, entry, stop bucket and take-profit bucket (if on the book; after section
@@ -553,3 +555,130 @@ it).
 - Order: launch testnet as it is (public stops) → split the contract (about 150 bytes of room left) → build hidden
   stops: the commitment, band and encrypted memo in `open`, reveal-to-fire, the band-edge backstop with its reward,
   and immediate resend on fires.
+
+## 13. Ahead of Unseen: the build plan (Dec 15)
+
+Unseen (unseen.money) is the closest product to this one: private-funded perps on Hyperliquid's book, with the money
+in a private vault on Elysium. This section says where it stands, what it does better today, and what we build, in
+order, to be ahead on privacy, post-quantum security and trust, and level on product.
+
+### Unseen, as read on Dec 14
+
+From its docs (unseen.money/docs: contracts, privacy, trading, hidden margin, token, API) and its contracts on Elysium
+mainnet. docs.unseen.money doesn't resolve, and no source repository or audit is listed.
+
+- **Product.** BTC, ETH, SOL and HYPE perps at up to 10x (5x HYPE). Ten HIP-3 stock and index perps listed by trade.xyz
+  (up to 10x, $25,000 per market per account). Outcome markets with Resolve. A REST API with EIP-712 orders. A token.
+- **Execution.** One contract on HyperEVM owns a shared Hyperliquid account (a crypto pool and a stock pool). Each
+  trader is an **alias**, an account in the pool's ledger, its key derived from a wallet signature. Orders net every
+  second; opposite orders cross inside the pool at the middle of Hyperliquid's book; the rest goes out as one
+  immediate-or-cancel order. Money reaches the pool from the Elysium vault through Relay, by one-time addresses.
+- **Privacy.** The vault hides who funded an alias. The alias's "positions, orders, liquidation prices and P&L" are
+  public, and every trade a trader makes sits on the same alias. Stops, take-profits and limits are held by the
+  relayer, so they are hidden from the public but rest on the relayer alone. "Hidden margin": a server adds margin
+  when an alias nears liquidation, so its real liquidation price is hidden; the server knows the amount.
+- **Proofs.** Not named in the docs. Their verifier on Elysium (`0x30eE57beF5960785d012fAa9cd2176073b557a7c`) exposes
+  `verify(bytes,bytes32[])`, the interface Barretenberg generates for Noir's UltraHonk, and calls the BN254 curve
+  precompiles: pairing-based, **not post-quantum**. (Read from the bytecode, not from source.)
+- **Trust.** Vault, bridge, fee collector and both pools are upgradeable proxies behind a 6-hour timelock; the docs
+  don't say who holds the upgrade role. The relayers run on Railway.
+
+### What Unseen does better today
+
+| | Unseen | Us | What we do about it |
+|---|---|---|---|
+| Live | Yes | Nothing deployed | Step 1 |
+| Execution without Kinetiq's precompiles | Its pool is on HyperEVM, where CoreWriter exists | KeeperCore: the keeper reports fills until ElysiumCoreWriter ships | Step 1: ship on KeeperCore with `reconcile`, swap in ElysiumCore the day it ships (PRECOMPILES.md) |
+| Stops hidden from the public | Yes, on the relayer | Public cells | Step 4 (section 12), with an on-chain commitment and the band-edge backstop, so no single server holds them |
+| Crossed orders | Cross at the middle of Hyperliquid's book | Cross inside the pool at Hyperliquid's fill price (`_settle`) | Step 5 |
+| Markets | 4 crypto, 10 HIP-3 stock and index, outcome markets | 4 crypto | Step 5 |
+| Limit orders | Rest for up to 30 days | An order whose limit the mark has passed is cancelled at the flush | Step 5 |
+| API | Public, documented | SDK only | Step 5 |
+
+### Where we are ahead, and stay ahead
+
+| | Unseen | Us |
+|---|---|---|
+| Linking a trader's positions | One alias holds every trade and its P&L history | Each position is a one-off note; nothing links two (built) |
+| Deposit and leverage | Public (hidden margin hides part, and its server knows how much) | Private (built) |
+| Stops | The relayer holds them; nothing on chain backs them | A commitment on chain, a public band, anyone fires past its far edge (step 4) |
+| Order size and side | Public per alias | Public per one-off order today; hidden, with only the batch's net public (step 6) |
+| Proofs | UltraHonk on BN254: forgeable by a quantum computer | Hash-based (step 3) |
+| Memos | Not named | AES-256 under the owner's secret: no key exchange a quantum computer can break (built) |
+| Custody | Upgradeable proxies, admin not named | PoolCustody: money out only to the pool, agents behind a delay (built); verifiers immutable (step 7) |
+
+### The plan, in order
+
+**1. Testnet, live, as built.** Deploy (TESTNET.md), run the keeper and the relay, open it to testers. Run
+`reconcile` after every feed. Don't wait for ElysiumCoreWriter; PRECOMPILES.md is the checklist for the day it ships.
+*Done when:* a tester deposits, opens, fires a stop, closes, claims and withdraws on Elysium testnet with real
+Hyperliquid testnet fills.
+
+**2. The account secret, post-quantum.** Today the secret is `keccak(signature)` from the wallet
+(`app/src/account.ts`). A wallet's public key is on chain from its first deposit, so a quantum computer that recovers
+its private key could sign again, read every memo and spend every note. That record is already public, so this goes
+first.
+- New accounts start from a passkey's PRF output or a random 32-byte seed the trader backs up. Never from a
+  signature.
+- A one-step move for existing accounts: spend each note into the new owner (an `open`/`spend` to a new `ownerPk`).
+- Memos stay AES-256-GCM under a key derived from the secret: already post-quantum.
+
+*Done when:* a new account can't be rebuilt from anything a wallet signs, and the move is tested end to end.
+
+**3. Post-quantum proofs, on Gloam's prover.** Gloam's hash-based system (gloam-pq v1, MIT: Spartan plus a
+Ligero-style hiding commitment, Keccak only, no trusted setup, about 100 bits proven in the unique-decoding regime)
+reads Circom R1CS and keeps Poseidon over BN254's field. Our four circuits are Circom with that Poseidon, so they move
+without a rewrite: same circuits, same public inputs, new prover and verifier.
+- Build each circuit's blob for the gloam-pq prover; generate the Solidity verifiers from Gloam's
+  `contracts/src/verifiers/pq/`; run the prover in the browser as wasm.
+- **Budget.** Gloam's transfer circuit (6,270 constraints) gives a 152 KB proof and 8.5M gas to verify. Elysium takes
+  95 KB per transaction, so a proof is written on chain in parts first (`GloamProofStage`, about 16M gas), then sent.
+  Every action with a proof (open, close request, claim, spend) has to fit under Elysium's 32M gas a transaction
+  (Gloam's relay sends at most 25M), so circuits stay small. Not yet measured for ours. Fires, flushes and fills carry no proof and cost what they cost today.
+- **Never wrap the proof in Groth16 for cheaper gas.** That brings the pairing back.
+- The development Groth16 keys and the trusted-setup ceremony (PROTOCOL.md, "Not in v0") drop out of the plan.
+
+*Done when:* `npm test` runs end to end on gloam-pq proofs, and each action's gas is measured on an Elysium fork.
+
+**4. Hidden stops (section 12), post-quantum from the start.** As section 12 describes: `stopCommit` in the open proof,
+a public band, reveal-to-fire, the band-edge backstop with its reward, an immediate resend on fires. One change: the
+keepers' copies of `(stop, tp, salt)` are sealed with ML-KEM-768 and X25519 together, as Cloak seals payments, never
+with an elliptic-curve key alone. A stop is useful to someone for as long as the position is open, and the ciphertext
+is on chain for good.
+
+*Done when:* the public sees only a band, a stop fires at its exact price with keepers up, and past the band's far
+edge with them down.
+
+**5. Level on product.** Each of these is independent of the others:
+- **Cross at the middle of the book.** The crossed part of a batch settles at Hyperliquid's mid from the read
+  precompile (the keeper's feed until it ships); only the net part takes Hyperliquid's fill price.
+- **HIP-3 stock and index markets.** An asset id, `K`, cell and band widths per market, run through the simulations
+  first (SIM-GAPS.md: a stock gaps at the open, so its G and caps differ). Higher initial margin over the weekend.
+- **Resting limit orders.** An order whose limit hasn't been reached waits in its market instead of being cancelled at
+  the flush, and joins a batch when the mark reaches it.
+- **A public API** over the relay, with the same checks the relay runs today.
+
+**6. Hidden order size and side.** Today each order's size and side are public, though no one can link two orders.
+The aim is that the public sees only each batch's net order and its fill.
+- The open proof outputs `orderCommit = Poseidon(side, lots, limit, salt)` in place of the plain order, and seals the
+  order to the keepers (as in step 4).
+- The keeper proves the batch: the committed orders net to the order it sends Hyperliquid. With up to 96 orders a
+  batch, that's about 96 Poseidon openings, a few tens of thousands of constraints: measure it against step 3's
+  budget before building.
+- `claim` works out gain or loss inside the proof from the private size and the public fill, close and funding
+  figures.
+- **Open problems.** The backup fund rule and the per-band caps count sizes; with hidden sizes they need committed
+  totals per band, updated by proof (as Rooq folds hidden open-interest changes). A batch with one order still shows
+  that order on Hyperliquid. Partial fills hand out whole orders in turn, which needs the keeper to prove the
+  allocation.
+
+**7. Before mainnet.** Verifiers are immutable: no proxy and no `setVerifier` on any path money takes. Admin powers
+are named, timelocked and listed. Every contract is source-verified. An outside audit of circuits and contracts.
+
+### What we can then say, plainly
+
+No one public sees who trades, how much they put in, their leverage, where their stops are, or which positions belong
+together; after step 6, not even each order's size or side, only each batch's net. The proofs that move money and the
+sealed data on chain hold against a quantum computer. Our keepers see exact stops and orders, as an exchange's matching
+engine does, and we say so. Wallets, Hyperliquid's accounts and the chains themselves still sign with elliptic curves,
+which no contract of ours can change.
