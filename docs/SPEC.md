@@ -502,6 +502,11 @@ anyone compare.
   public keys are served off chain; one Merkle root per market, side and version goes on chain.
 - A long's level is **released** when the mark falls to that level's top edge. A short's is released when the mark
   rises to its bottom edge. At that moment every stop in the level is within one cell of the mark.
+- **Levels move with funding.** A stop is kept as its stored level (section 7: the stop price less the side's funding
+  total at open) and fires when the mark less the side's funding total now reaches it. So levels, bands and their
+  edges are all in stored-level terms, and "the mark reaches a level" means the mark less the side's funding total
+  does. Funding then shifts every sealed stop of a side together, and each stays in the level it was sealed to. A
+  top-up (section 7) reseals the new stop.
 
 ### Sealing a stop (the trader's device, at open)
 
@@ -667,6 +672,56 @@ mainnet. docs.unseen.money doesn't resolve, and no source repository or audit is
 | Proofs | UltraHonk on BN254: forgeable by a quantum computer | Hash-based (step 3) |
 | Memos | Not named | AES-256 under the owner's secret: no key exchange a quantum computer can break (built) |
 | Custody | Upgradeable proxies, admin not named | PoolCustody: money out only to the pool, agents behind a delay (built); verifiers immutable (step 7) |
+
+### Stops and liquidation, against the golden rule
+
+The rule: **nobody's position or loss eats into anyone else's money.** Unseen, from its trading docs, its
+hidden-margin docs and its post on stops (blog.unseen.money/stops), read Dec 15:
+
+- **Stops, take-profits and limits** wait on Unseen's relayer, not on chain and not on Hyperliquid. A keeper checks
+  Hyperliquid's mark every second; a triggered stop fills as a taker in the pool's next batch, within 2% of the trigger
+  (5% for a stop that closes a position). "If the market jumps past that, it waits until the price is back within
+  it": a stop can stay open through a gap. Stops are optional. Nothing says what happens to waiting stops while the
+  relayer is down.
+- **Liquidation:** "An account is liquidated when its value falls below the maintenance margin of its positions"; the
+  pool closes positions with a 1% penalty. Who runs it and how often isn't stated. Cross margin per alias, up to 10x.
+  Hidden margin tops an account up to 2x maintenance when it falls under 1.5x, but "a market that moves very fast can
+  liquidate you before the margin is added".
+- **A loss past an account's margin:** not addressed. Each pool has an insurance fund (half the trade fee). No socialized
+  loss, auto-deleverage, or what happens when the insurance fund runs out is described. The shared Hyperliquid account
+  holds every alias's margin, so a hole there is in everyone's money.
+
+| | Unseen | Cloaked Perps |
+|---|---|---|
+| Is there always a stop | No, optional | Yes, mandatory on every position (section 5) |
+| Gap past the stop | The stop waits until the price comes back within 5%; liquidation is the real backstop | Fires at the mark at once; the jump is paid from that position's deposit |
+| What one position can lose | Its account's whole margin, across all its positions (cross margin) | Its own deposit; nothing reaches the trader's other notes or anyone else's |
+| A loss past the margin | Not stated; the hole is in the shared account, where everyone's margin sits | The backup fund pays it (`claim`'s deficit), never another trader |
+| Is the fund big enough | Not stated | The fund rule: every open is refused unless the fund covers a gap through its band and its neighbour's (section 6) |
+| Who can trigger | Unseen's relayer and keeper only | Anyone, once two of Cloak, Gloam and Rooq release a level, and anyone past the band's far edge with no release |
+| If the operator is down | Not stated | Stops still fire at the band's far edge, paid from the deposit (deposit covers band edge plus G) |
+| Who sees the trigger | Unseen's relayer, always | Nobody until the market reaches its level |
+
+On the rule, Unseen is silent where it matters: a gap past an account's margin lands in the shared account. Ours bounds
+every position's loss to its own deposit, and the rest to a fund that refuses new risk it can't cover.
+
+### What the spec doesn't settle yet
+
+Not every hole is closed. These are the ones that touch the golden rule, post-quantum or privacy:
+
+1. **A gap bigger than the backup fund.** The fund rule keeps it unlikely, but if a crash ever exceeds it, the hole sits
+   in the pool, and the last trader to withdraw would carry it. That breaks the rule. A named backer of last resort is
+   needed, capital put up by Cloak, Gloam and Rooq and never traders', with the order it pays in written down.
+2. **Hyperliquid liquidating the shared account.** The float rule (20% of the pool's net position, at mark) and the
+   funding ladder's top-ups keep the account above Hyperliquid's maintenance. If they failed, Hyperliquid would close
+   every position at once. The simulations (SIM-POOL.md, SIM-LADDER.md) set the float; the case needs its own runbook.
+3. **The pool's Hyperliquid account answers to elliptic-curve keys.** The registrar and agent keys that place its
+   orders are secp256k1. A quantum computer that recovered one could trade the account (not withdraw: PoolCustody
+   only pays the pool). `reconcile` would catch it and make the market close-only, after the damage. Nothing in a
+   contract of ours can fix the key type; it moves with Hyperliquid and Kinetiq.
+4. **Order size and side are public** until step 5, and step 5's batch prover still sees the orders.
+5. **Rooq's part beyond holding a key** (circuits, review, operations) isn't written down yet.
+6. **Nothing is measured:** gloam-pq gas for our circuits, the sealed stops' memo gas, the release service's latency.
 
 ### The plan, in order
 
